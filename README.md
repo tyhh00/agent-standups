@@ -54,9 +54,9 @@ Measured across **10,731 prompts (613 sessions)** and **166,344 tool calls** ([f
 | Structured task-tool calls vs. blocking shell `sleep` polls | **0** task-tool calls vs. **1,248** `sleep` loops (~429 min blocked) & **353** compactions |
 | UI/product sessions that proactively looked up inspirations | **11.1%** (`4 / 36`) |
 
-## Benchmarks (`claude-haiku-5-5`, With vs. Without)
+## Benchmarks (`claude-haiku-5-5`)
 
-Identical resettable temp repos, identical prompts that **never mention the skill** (`python3 evals/run_ab.py --model haiku`):
+Reproduce locally: `python3 evals/run_ab.py --model haiku`
 
 | Scenario | Arm | Triggered | Visual HTML | Chat Chars | Cost | Result |
 | :--- | :--- | :---: | :---: | ---: | ---: | :--- |
