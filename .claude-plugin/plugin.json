@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json.schemastore.org/claude-plugin.json",
+  "name": "agent-standups",
+  "version": "1.0.0",
+  "description": "Proactive compaction-proof task ledger, pre-flight prior-art check, timely async wait tracking, and dedicated lightweight subagent standups (succinct verdict + visual proof + engineering proof).",
+  "author": {
+    "name": "tyhh00",
+    "url": "https://github.com/tyhh00"
+  },
+  "repository": "https://github.com/tyhh00/agent-standups",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "standups",
+    "task-management",
+    "subagent",
+    "visual-proof",
+    "claude-code"
+  ],
+  "skills": [
+    "./"
+  ]
+}

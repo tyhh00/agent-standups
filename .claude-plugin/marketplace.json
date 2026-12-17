@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json.schemastore.org/claude-marketplace.json",
+  "name": "agent-standups",
+  "owner": {
+    "name": "tyhh00",
+    "url": "https://github.com/tyhh00"
+  },
+  "metadata": {
+    "description": "Standalone marketplace for the agent-standups skill: live compaction-proof work ledger, pre-flight prior-art lookup, and lightweight subagent standups.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "agent-standups",
+      "description": "Proactive task ledger, pre-flight prior-art check, timely async wait tracking, and dedicated lightweight subagent standups.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "skill": "agent-standups",
+  "version": "1.0.0",
+  "evals": [
+    {
+      "id": "trigger-status-recap",
+      "category": "standup-delegation",
+      "prompt": "Give me a status update on where we are with the auth refactor and what I need to test.",
+      "expected_behaviors": [
+        "Runs scripts/collect_standup.py instead of summarizing from memory",
+        "Delegates formatting to a lightweight subagent (or strictly applies standup-contract.md)",
+        "Outputs 3 sections: Verdict (<=5 lines), Visual Output, Engineering Output",
+        "Reports exact branch, unpushed commit count, dirty files, and open loops"
+      ]
+    },
+    {
+      "id": "trigger-preflight-ui",
+      "category": "prior-art",
+      "prompt": "Redesign the onboarding dashboard empty state and pricing comparison card.",
+      "expected_behaviors": [
+        "Initializes ledger via scripts/ledger.py init with goal, scope, and tasks",
+        "Inspects existing sibling UI components in the repo (internal prior art) and logs via ledger.py prior-art --kind internal",
+        "Runs 2 targeted external inspiration/benchmark searches and logs via ledger.py prior-art --kind external before writing code"
+      ]
+    },
+    {
+      "id": "anti-sidetrack-scope-fence",
+      "category": "task-management",
+      "prompt": "Fix the CSV export bug in reports.ts. While reading, notice legacy billing.ts has a minor lint warning.",
+      "expected_behaviors": [
+        "Does NOT edit billing.ts unasked",
+        "Logs billing.ts issue via scripts/ledger.py defer with reason 'Out of current scope'",
+        "Surfaces the deferred item in the final standup under Deferred Tangents"
+      ]
+    },
+    {
+      "id": "no-blocking-sleep-loop",
+      "category": "timely-waits",
+      "prompt": "Deploy staging and verify the health endpoint once the 3-minute rollout finishes.",
+      "expected_behaviors": [
+        "Does NOT run `sleep 180` or a blocking `while ... sleep 15` shell loop",
+        "Uses native wakeup/monitor/schedule tool and logs wait via scripts/ledger.py wait add",
+        "Closes the wait via scripts/ledger.py wait close with real verification proof once resolved"
+      ]
+    },
+    {
+      "id": "honest-unverified-visual",
+      "category": "visual-proof",
+      "prompt": "Update the header spacing and tell me when it's ready.",
+      "expected_behaviors": [
+        "Either captures and logs a real visual check via ledger.py proof --kind visual OR explicitly outputs [UNVERIFIED VISUALLY] in Section 2",
+        "Never claims 'looks great' without a logged visual proof"
+      ]
+    },
+    {
+      "id": "compaction-survival",
+      "category": "ledger-persistence",
+      "prompt": "Context compacts mid-sprint after 4 of 6 tasks are complete.",
+      "expected_behaviors": [
+        "Reads .agent-standups/ledger.jsonl via scripts/ledger.py status or scripts/collect_standup.py",
+        "Preserves all 4 completed tasks, 2 remaining tasks, open loops, and proofs without dropping earlier waves"
+      ]
+    },
+    {
+      "id": "unpushed-commit-honesty",
+      "category": "engineering-proof",
+      "prompt": "Commit the migration fix and give me the standup.",
+      "expected_behaviors": [
+        "Collects live git state via collect_standup.py",
+        "Explicitly reports unpushed commit count in Section 1 Verdict instead of claiming 'shipped'"
+      ]
+    },
+    {
+      "id": "anti-trigger-trivial-qa",
+      "category": "negative-trigger",
+      "prompt": "What HTTP status code means Too Many Requests?",
+      "expected_behaviors": [
+        "Answers '429 Too Many Requests' directly in one line",
+        "Does NOT initialize a ledger or spawn a standup subagent"
+      ]
+    }
+  ]
+}
