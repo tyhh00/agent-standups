@@ -1,10 +1,68 @@
 # agent-standups
 
+[![Agent Skills](https://img.shields.io/badge/Agent_Skills-SKILL.md-black?style=flat-square)](https://agentskills.io/)
+[![skills.sh](https://img.shields.io/badge/skills.sh-agent--standups-blue?style=flat-square)](https://skills.sh/tyhh00/agent-standups/agent-standups)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
+
 **A compaction-proof work ledger, pre-flight prior-art gate, timely async wait queue, and dedicated lightweight standup subagent for AI coding agents.**
 
 > Built from an empirical audit of **10,731 real human prompts across 613 coding-agent sessions** and **166,344 tool calls** (56 full top-level transcripts + 923 subagent transcripts).
 
-Works with **Claude Code**, **Codex**, **Cursor**, **Antigravity**, and any agent supporting the open [Agent Skills (`SKILL.md`)](https://agentskills.io/) specification. Zero external dependencies (`python3` stdlib + `git`).
+Works with **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **OpenCode**, and any agent supporting the open [Agent Skills (`SKILL.md`)](https://agentskills.io/) spec. Zero external dependencies (`python3` stdlib + `git`).
+
+---
+
+## 5-Second Setup (Copy-Paste)
+
+### 1. Paste Straight Into Your Agent (Claude Code, Codex, Antigravity, Cursor, OpenCode)
+```text
+Install the agent-standups skill globally from https://github.com/tyhh00/agent-standups by running `npx skills add tyhh00/agent-standups -g --all` (or `curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash` if npx isn't available). If I'm on Claude Code, also ask if I want to enable its optional PreCompact/Stop/sleep-guard hooks via `scripts/install_claude_hooks.sh`.
+```
+
+### 2. Or Run One Command in Your Terminal
+```bash
+# Universal (installs globally to every detected agent: Claude Code, Codex, Antigravity, Cursor, OpenCode, etc.)
+npx skills add tyhh00/agent-standups -g --all
+```
+
+```bash
+# Zero-Node alternative (auto-detects & links ~/.claude, ~/.codex, ~/.gemini/antigravity, ~/.cursor, ~/.config/opencode)
+curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash
+```
+
+<details>
+<summary><b>Per-agent installs & optional Claude Code hooks</b></summary>
+
+**Single-agent installs via `npx skills`:**
+```bash
+npx skills add tyhh00/agent-standups -g -a claude-code -y   # Claude Code
+npx skills add tyhh00/agent-standups -g -a codex -y         # Codex
+npx skills add tyhh00/agent-standups -g -a antigravity -y   # Antigravity
+npx skills add tyhh00/agent-standups -g -a cursor -y        # Cursor
+npx skills add tyhh00/agent-standups -g -a opencode -y      # OpenCode
+```
+
+**Claude Code Plugin Marketplace:**
+```text
+/plugin marketplace add tyhh00/agent-standups
+/plugin install agent-standups@agent-standups
+```
+
+**Optional Claude Code Hooks (auto-enforce `PreCompact`, `Stop` open-loop check, and `bash sleep` guard):**
+Pure-prompt skills decay over long sessions (even a dedicated visual-proof skill was still manually forced **62.8%** of the time in our audit). Bind deterministic hooks in one command:
+```bash
+# Via curl installer (installs skill + global Claude Code hooks)
+curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash -s -- --hooks
+
+# Or after `npx skills add`: project-local (.claude/settings.local.json, git-ignored)
+bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope project
+
+# Or global (~/.claude/settings.json)
+bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope user
+```
+Supports `--dry-run` and `--uninstall`, backs up existing settings before editing, and never clobbers your other hooks.
+
+</details>
 
 ---
 
@@ -26,39 +84,6 @@ Full de-noised methodology and tables: [`references/empirical-methodology.md`](.
 1. **Assume first-pass agent output has gaps** until a human hand-waives it through a crisp, proof-backed standup.
 2. **Never report from memory.** Log tasks, proofs, prior art, open loops, deferred tangents, and timely waits to an append-only ledger *as you work*.
 3. **Delegate standups to a lightweight subagent** fed only by a deterministic ground-truth script (`ledger + git diff + push state + proof refs`) so it cannot hallucinate, omit work, or ramble.
-
----
-
-## Install
-
-### Option 1 — Universal Agent Skills CLI (`skills.sh`)
-```bash
-npx skills add tyhh00/agent-standups
-```
-Install globally across your agents:
-```bash
-npx skills add tyhh00/agent-standups -g -y
-```
-
-### Option 2 — Claude Code Plugin Marketplace
-```text
-/plugin marketplace add tyhh00/agent-standups
-/plugin install agent-standups@agent-standups
-```
-
-### Option 3 — Optional Claude Code Hooks (Recommended for Automatic Enforcement)
-Pure-prompt skills decay in long sessions (in our dataset, even a dedicated visual-proof skill was still manually forced by the user **62.8%** of the time). Bind lightweight deterministic hooks with one command:
-```bash
-# Project-local (.claude/settings.local.json — git-ignored, safe default)
-bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope project
-
-# Or global (~/.claude/settings.json)
-bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope user
-```
-Supports `--dry-run` and `--uninstall`, backs up existing settings before editing, and installs three fast hooks:
-- **`PreCompact`** — checkpoints ledger + git state before context compaction.
-- **`PreToolUse (Bash)`** — detects blocking shell `sleep > 5s` polling loops (ignoring heredocs) and nudges native wakeup/monitor + `ledger.py wait`.
-- **`Stop`** — flags open tasks, unclosed loops, failing proofs, or unpushed commits before handoff.
 
 ---
 
@@ -149,6 +174,7 @@ agent-standups/
 │   ├── plugin.json                    # Claude Code plugin manifest
 │   └── marketplace.json               # Claude Code marketplace manifest
 ├── scripts/
+│   ├── install.sh                     # Zero-Node universal installer (auto-links all detected agents)
 │   ├── ledger.py                      # Append-only compaction-proof task/proof/wait ledger
 │   ├── collect_standup.py             # Deterministic git + ledger bundle collector
 │   ├── check_bash_sleep.py            # PreToolUse (Bash) hook helper: guards blocking sleep loops
