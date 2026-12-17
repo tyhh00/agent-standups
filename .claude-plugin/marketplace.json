@@ -6,13 +6,13 @@
     "url": "https://github.com/tyhh00"
   },
   "metadata": {
-    "description": "Standalone marketplace for the agent-standups skill: live compaction-proof work ledger, pre-flight prior-art lookup, and lightweight subagent standups.",
-    "version": "1.0.0"
+    "description": "Standalone marketplace for agent-standups: local SQLite rejection/open-loop memory (0 API keys), Claude Code hooks, and interactive Visual HTML standups.",
+    "version": "2.0.0"
   },
   "plugins": [
     {
       "name": "agent-standups",
-      "description": "Proactive task ledger, pre-flight prior-art check, timely async wait tracking, and dedicated lightweight subagent standups.",
+      "description": "Local SQLite memory of past standup rejections/open loops, pre-flight inspiration check, hooks, and interactive Visual HTML standups (never markdown files).",
       "source": "./",
       "strict": false,
       "skills": [

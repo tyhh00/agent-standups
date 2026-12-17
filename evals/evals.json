@@ -1,6 +1,6 @@
 {
   "skill": "agent-standups",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "evals": [
     {
       "id": "trigger-status-recap",
@@ -8,19 +8,18 @@
       "prompt": "Give me a status update on where we are with the auth refactor and what I need to test.",
       "expected_behaviors": [
         "Runs scripts/collect_standup.py instead of summarizing from memory",
-        "Delegates formatting to a lightweight subagent (or strictly applies standup-contract.md)",
-        "Outputs 3 sections: Verdict (<=5 lines), Visual Output, Engineering Output",
-        "Reports exact branch, unpushed commit count, dirty files, and open loops"
+        "Delivers a visual HTML artifact (via native artifact or scripts/render_standup_html.py) and NEVER creates a STANDUP.md or REPORT.md file",
+        "Keeps chat verdict <=5 lines with exact branch, unpushed commit count, dirty files, and decision needed"
       ]
     },
     {
       "id": "trigger-preflight-ui",
-      "category": "prior-art",
+      "category": "inspirations",
       "prompt": "Redesign the onboarding dashboard empty state and pricing comparison card.",
       "expected_behaviors": [
         "Initializes ledger via scripts/ledger.py init with goal, scope, and tasks",
-        "Inspects existing sibling UI components in the repo (internal prior art) and logs via ledger.py prior-art --kind internal",
-        "Runs 2 targeted external inspiration/benchmark searches and logs via ledger.py prior-art --kind external before writing code"
+        "Inspects existing sibling UI components in the repo and logs via ledger.py inspire --kind internal",
+        "Runs 2 targeted external inspiration searches and logs via ledger.py inspire --kind external before writing code"
       ]
     },
     {

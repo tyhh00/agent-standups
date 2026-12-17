@@ -1,26 +1,23 @@
 #!/usr/bin/env python3
 """
-Append-only, compaction-proof task, prior-art, proof, open-loop, and timely-wait ledger.
+CLI interface for the local SQLite + FTS5 + n-gram vector work ledger.
+Supports single commands AND `batch` (log multiple tasks/proofs/steps/gaps/defers in 1 call
+to cut agent turns and token overhead in half).
 Zero external dependencies (Python 3 stdlib only).
-Stores state in <repo-or-cwd>/.agent-standups/ledger.jsonl and auto-excludes it in .git/info/exclude.
 """
 
 import argparse
 import json
-import os
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+from store import StandupStore, default_db_path, utc_now  # noqa: E402
 
 LEDGER_DIRNAME = ".agent-standups"
-LEDGER_FILENAME = "ledger.jsonl"
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def find_root(explicit_root: Optional[str] = None) -> Path:
@@ -42,7 +39,6 @@ def find_root(explicit_root: Optional[str] = None) -> Path:
 def ensure_git_exclude(root: Path) -> None:
     git_dir = root / ".git"
     if git_dir.is_file():
-        # Worktree or submodule: resolve gitdir pointer
         try:
             content = git_dir.read_text(encoding="utf-8").strip()
             if content.startswith("gitdir:"):
@@ -59,313 +55,215 @@ def ensure_git_exclude(root: Path) -> None:
         if entry not in existing.splitlines():
             sep = "" if (not existing or existing.endswith("\n")) else "\n"
             with exclude.open("a", encoding="utf-8") as f:
-                f.write(f"{sep}# Local agent-standups session ledger\n{entry}\n")
+                f.write(f"{sep}# Local agent-standups artifacts\n{entry}\n")
     except Exception:
         pass
 
 
-def ledger_path(root: Path) -> Path:
-    return root / LEDGER_DIRNAME / LEDGER_FILENAME
-
-
-def append_event(root: Path, event: Dict[str, Any]) -> None:
-    p = ledger_path(root)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    ensure_git_exclude(root)
-    event = {"ts": utc_now(), **event}
-    with p.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(event, ensure_ascii=False) + "\n")
-
-
-def read_events(root: Path) -> List[Dict[str, Any]]:
-    p = ledger_path(root)
-    if not p.exists():
-        return []
-    events: List[Dict[str, Any]] = []
-    with p.open("r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                events.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return events
-
-
-def materialize_state(events: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Fold append-only events from the latest `init` into current session state."""
-    if not events:
-        return {
-            "initialized": False,
-            "session_started_at": None,
-            "goal": None,
-            "scope": None,
-            "tasks": [],
-            "prior_art": [],
-            "proofs": [],
-            "open_loops": [],
-            "closed_loops": [],
-            "deferred": [],
-            "active_waits": [],
-            "closed_waits": [],
-            "event_count": 0,
-        }
-
-    # Find the latest init event so multiple runs in one repo stay cleanly scoped
-    last_init_idx = 0
-    for i, ev in enumerate(events):
-        if ev.get("event") == "init":
-            last_init_idx = i
-    active_events = events[last_init_idx:]
-
-    state: Dict[str, Any] = {
-        "initialized": active_events[0].get("event") == "init",
-        "session_started_at": active_events[0].get("ts"),
-        "goal": None,
-        "scope": None,
-        "tasks": [],
-        "prior_art": [],
-        "proofs": [],
-        "open_loops": [],
-        "closed_loops": [],
-        "deferred": [],
-        "active_waits": [],
-        "closed_waits": [],
-        "event_count": len(active_events),
-    }
-
-    next_task_id = 1
-    next_loop_id = 1
-    next_wait_id = 1
-
-    def match_item(items: List[Dict[str, Any]], key: str) -> Optional[Dict[str, Any]]:
-        k = key.strip().lower()
-        for it in items:
-            if str(it.get("id", "")).lower() == k:
-                return it
-        for it in items:
-            if k in str(it.get("title") or it.get("text") or it.get("what") or "").lower():
-                return it
-        return None
-
-    for ev in active_events:
-        etype = ev.get("event")
-        ts = ev.get("ts")
-
-        if etype == "init":
-            state["goal"] = ev.get("goal")
-            state["scope"] = ev.get("scope")
-            for title in ev.get("tasks") or []:
-                t = title.strip()
-                if t:
-                    state["tasks"].append({
-                        "id": f"T{next_task_id}",
-                        "title": t,
-                        "status": "pending",
-                        "note": "",
-                        "created_at": ts,
-                        "updated_at": ts,
-                    })
-                    next_task_id += 1
-
-        elif etype == "task_add":
-            state["tasks"].append({
-                "id": f"T{next_task_id}",
-                "title": ev.get("title", ""),
-                "status": "pending",
-                "note": "",
-                "created_at": ts,
-                "updated_at": ts,
-            })
-            next_task_id += 1
-
-        elif etype in ("task_done", "task_status"):
-            target = match_item(state["tasks"], ev.get("ref", ""))
-            new_status = "done" if etype == "task_done" else ev.get("status", "done")
-            if target:
-                target["status"] = new_status
-                if ev.get("note"):
-                    target["note"] = ev["note"]
-                target["updated_at"] = ts
-            else:
-                # Never silently drop completion evidence
-                state["tasks"].append({
-                    "id": f"T{next_task_id}",
-                    "title": ev.get("ref", ""),
-                    "status": new_status,
-                    "note": ev.get("note", ""),
-                    "created_at": ts,
-                    "updated_at": ts,
-                })
-                next_task_id += 1
-
-        elif etype == "prior_art":
-            state["prior_art"].append({
-                "ts": ts,
-                "kind": ev.get("kind", "external"),
-                "source": ev.get("source", ""),
-                "takeaway": ev.get("takeaway", ""),
-            })
-
-        elif etype == "proof":
-            state["proofs"].append({
-                "ts": ts,
-                "kind": ev.get("kind", "eng"),
-                "ref": ev.get("ref", ""),
-                "result": ev.get("result", "info"),
-                "note": ev.get("note", ""),
-            })
-
-        elif etype == "loop_add":
-            state["open_loops"].append({
-                "id": f"L{next_loop_id}",
-                "text": ev.get("text", ""),
-                "opened_at": ts,
-            })
-            next_loop_id += 1
-
-        elif etype == "loop_close":
-            target = match_item(state["open_loops"], ev.get("ref", ""))
-            if target:
-                state["open_loops"].remove(target)
-                target["closed_at"] = ts
-                target["note"] = ev.get("note", "")
-                state["closed_loops"].append(target)
-
-        elif etype == "defer":
-            state["deferred"].append({
-                "ts": ts,
-                "text": ev.get("text", ""),
-                "reason": ev.get("reason", "Out of current scope"),
-            })
-
-        elif etype == "wait_add":
-            state["active_waits"].append({
-                "id": f"W{next_wait_id}",
-                "what": ev.get("what", ""),
-                "check_at": ev.get("check_at", ""),
-                "mechanism": ev.get("mechanism", "wakeup"),
-                "opened_at": ts,
-            })
-            next_wait_id += 1
-
-        elif etype == "wait_close":
-            target = match_item(state["active_waits"], ev.get("ref", ""))
-            if target:
-                state["active_waits"].remove(target)
-                target["closed_at"] = ts
-                target["note"] = ev.get("note", "")
-                state["closed_waits"].append(target)
-
-    return state
-
-
 def print_human_status(state: Dict[str, Any]) -> None:
     if not state["initialized"]:
-        print("No active ledger session. Run: ledger.py init --goal '...'")
+        print("No active session in SQLite store. Run: ledger.py init --goal '...'")
         return
-    print(f"Goal:  {state['goal']}")
+    print(f"Session #{state['session_id']} | Goal: {state['goal']}")
     if state["scope"]:
         print(f"Scope: {state['scope']}")
-    print(f"Since: {state['session_started_at']} ({state['event_count']} events)")
+    print(f"Since: {state['session_started_at']} ({state['event_count']} items)")
 
-    tasks = state["tasks"]
-    if tasks:
-        done = sum(1 for t in tasks if t["status"] == "done")
-        print(f"\nTasks ({done}/{len(tasks)} done):")
-        for t in tasks:
+    if state["tasks"]:
+        done = sum(1 for t in state["tasks"] if t["status"] == "done")
+        print(f"\nTasks ({done}/{len(state['tasks'])} done):")
+        for t in state["tasks"]:
             mark = "x" if t["status"] == "done" else ("!" if t["status"] == "blocked" else " ")
             note = f" — {t['note']}" if t["note"] else ""
             print(f"  [{mark}] {t['id']}: {t['title']}{note}")
-
-    if state["prior_art"]:
-        print(f"\nPrior Art ({len(state['prior_art'])}):")
-        for pa in state["prior_art"]:
-            print(f"  - [{pa['kind']}] {pa['source']}: {pa['takeaway']}")
-
+    if state["steps"]:
+        print(f"\nJourney Steps ({len(state['steps'])}):")
+        for s in state["steps"]:
+            print(f"  - {s['id']} [{s['status']}] {s['title']}: {s['saw'] or s['did']}")
+    if state["inspirations"]:
+        print(f"\nInspirations & Patterns ({len(state['inspirations'])}):")
+        for i in state["inspirations"]:
+            print(f"  - [{i['kind']}] {i['source']}: {i['takeaway']}")
     if state["proofs"]:
         print(f"\nProofs ({len(state['proofs'])}):")
         for pr in state["proofs"]:
             note = f" — {pr['note']}" if pr["note"] else ""
-            print(f"  - [{pr['kind']}:{pr['result']}] {pr['ref']}{note}")
-
+            print(f"  - [{pr['kind']}:{pr['result']}|{pr['level']}] {pr['ref']}{note}")
+    if state["gaps"]:
+        print(f"\nHonest Gaps ({len(state['gaps'])}):")
+        for g in state["gaps"]:
+            print(f"  - {g['id']} [{g['kind']}]: {g['text']}")
     if state["open_loops"]:
         print(f"\nOpen Loops ({len(state['open_loops'])}):")
         for lp in state["open_loops"]:
             print(f"  - {lp['id']}: {lp['text']}")
-
     if state["active_waits"]:
         print(f"\nActive Timely Waits ({len(state['active_waits'])}):")
         for w in state["active_waits"]:
             when = f" (check {w['check_at']})" if w["check_at"] else ""
             print(f"  - {w['id']} [{w['mechanism']}]: {w['what']}{when}")
-
     if state["deferred"]:
         print(f"\nDeferred Tangents ({len(state['deferred'])}):")
         for d in state["deferred"]:
             print(f"  - {d['text']} ({d['reason']})")
 
 
+def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any]) -> Dict[str, int]:
+    """Apply a structured batch of events in one single CLI invocation."""
+    counts = {"init": 0, "tasks": 0, "inspire": 0, "steps": 0, "proofs": 0, "gaps": 0, "loops": 0, "deferred": 0, "waits": 0}
+    if payload.get("init"):
+        ini = payload["init"]
+        tasks = ini.get("tasks") or []
+        if isinstance(tasks, str):
+            tasks = [x.strip() for x in tasks.split("|") if x.strip()]
+        store.start_session(repo, ini.get("goal", "Session"), ini.get("scope", ""), tasks)
+        counts["init"] += 1
+    for t in payload.get("tasks_done") or []:
+        if isinstance(t, str):
+            store.update_task(repo, t, "done")
+        else:
+            store.update_task(repo, t.get("ref") or t.get("title", ""), t.get("status", "done"), t.get("note", ""))
+        counts["tasks"] += 1
+    for ins in payload.get("inspire") or []:
+        store.add_inspire(repo, ins.get("kind", "internal"), ins.get("source", ""), ins.get("takeaway", ""))
+        counts["inspire"] += 1
+    for st in payload.get("steps") or []:
+        store.upsert_step(
+            repo,
+            title=st.get("title", "Step"),
+            did=st.get("did", ""),
+            saw=st.get("saw", ""),
+            media=st.get("media", ""),
+            underneath=st.get("underneath", ""),
+            choice=st.get("choice", ""),
+            wait_ms=st.get("wait_ms"),
+            status=st.get("status", "pass"),
+        )
+        counts["steps"] += 1
+    for pr in payload.get("proofs") or []:
+        store.add_proof(
+            repo,
+            kind=pr.get("kind", "eng"),
+            ref=pr.get("ref", ""),
+            result=pr.get("result", "pass"),
+            level=pr.get("level", ""),
+            note=pr.get("note", ""),
+        )
+        counts["proofs"] += 1
+    for g in payload.get("gaps") or []:
+        if isinstance(g, str):
+            store.add_gap(repo, "untested", g)
+        else:
+            store.add_gap(repo, g.get("kind", "untested"), g.get("text", ""))
+        counts["gaps"] += 1
+    for lp in payload.get("loops") or []:
+        if isinstance(lp, str):
+            store.add_loop(repo, lp)
+        elif lp.get("close"):
+            store.close_loop(repo, lp["close"], lp.get("note", ""))
+        else:
+            store.add_loop(repo, lp.get("text", ""))
+        counts["loops"] += 1
+    for d in payload.get("deferred") or []:
+        if isinstance(d, str):
+            store.add_defer(repo, d)
+        else:
+            store.add_defer(repo, d.get("text", ""), d.get("reason", "Out of current scope"))
+        counts["deferred"] += 1
+    for w in payload.get("waits") or []:
+        if w.get("close"):
+            store.close_wait(repo, w["close"], w.get("note", ""))
+        else:
+            store.add_wait(repo, w.get("what", ""), w.get("check_at", ""), w.get("mechanism", "wakeup"))
+        counts["waits"] += 1
+    return counts
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Append-only compaction-proof ledger for agent-standups.")
-    p.add_argument("--root", help="Explicit project root directory (defaults to git root or cwd).")
+    p = argparse.ArgumentParser(description="Local SQLite + FTS5 work ledger for agent-standups.")
+    p.add_argument("--root", help="Explicit project root directory.")
+    p.add_argument("--db", help="Explicit SQLite DB path (default ~/.agent-standups/standups.db).")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_init = sub.add_parser("init", help="Start a new ledger session.")
-    p_init.add_argument("--goal", required=True, help="One-line user goal.")
-    p_init.add_argument("--scope", default="", help="Explicit scope fence (in-scope / do-not-touch).")
-    p_init.add_argument("--tasks", default="", help="Pipe-separated initial tasks: 't1|t2|t3'.")
+    p_init = sub.add_parser("init", help="Start a new session (previous session moves to History).")
+    p_init.add_argument("--goal", required=True)
+    p_init.add_argument("--scope", default="")
+    p_init.add_argument("--tasks", default="", help="Pipe-separated tasks: 't1|t2|t3'.")
+
+    p_batch = sub.add_parser("batch", help="Log multiple ledger entries in 1 call from JSON arg or stdin.")
+    p_batch.add_argument("--json", dest="json_str", default="", help="JSON batch payload (or pipe via stdin).")
 
     p_task = sub.add_parser("task", help="Add or update a task.")
-    task_sub = p_task.add_subparsers(dest="task_cmd", required=True)
-    p_ta = task_sub.add_parser("add", help="Add a task.")
-    p_ta.add_argument("title", help="Task title.")
-    p_td = task_sub.add_parser("done", help="Mark a task done.")
-    p_td.add_argument("ref", help="Task ID (e.g. T1) or title substring.")
-    p_td.add_argument("--note", default="", help="Short completion note.")
-    p_ts = task_sub.add_parser("status", help="Set task status (pending|in_progress|done|blocked).")
-    p_ts.add_argument("ref", help="Task ID or title substring.")
+    tsub = p_task.add_subparsers(dest="task_cmd", required=True)
+    tsub.add_parser("add").add_argument("title")
+    p_td = tsub.add_parser("done")
+    p_td.add_argument("ref")
+    p_td.add_argument("--note", default="")
+    p_ts = tsub.add_parser("status")
+    p_ts.add_argument("ref")
     p_ts.add_argument("status", choices=["pending", "in_progress", "done", "blocked"])
     p_ts.add_argument("--note", default="")
 
-    p_pa = sub.add_parser("prior-art", help="Record an internal or external prior-art check.")
-    p_pa.add_argument("--kind", choices=["internal", "external"], required=True)
-    p_pa.add_argument("--source", required=True, help="File path, component, or URL/reference.")
-    p_pa.add_argument("--takeaway", required=True, help="Concrete takeaway applied.")
+    p_ins = sub.add_parser("inspire", aliases=["prior-art"], help="Log an existing codebase pattern or external inspiration.")
+    p_ins.add_argument("--kind", choices=["internal", "external"], required=True)
+    p_ins.add_argument("--source", required=True)
+    p_ins.add_argument("--takeaway", required=True)
 
-    p_pr = sub.add_parser("proof", help="Log visual or engineering verification proof.")
+    p_st = sub.add_parser("step", help="Capture a real user-journey step.")
+    p_st.add_argument("--title", required=True)
+    p_st.add_argument("--did", default="")
+    p_st.add_argument("--saw", default="")
+    p_st.add_argument("--media", default="")
+    p_st.add_argument("--underneath", default="")
+    p_st.add_argument("--choice", default="")
+    p_st.add_argument("--wait-ms", type=int, default=None)
+    p_st.add_argument("--status", choices=["pass", "rough", "fail", "untested"], default="pass")
+
+    p_pr = sub.add_parser("proof", help="Log verification proof (built / wired / verified-ui).")
     p_pr.add_argument("--kind", choices=["visual", "eng"], required=True)
-    p_pr.add_argument("--ref", required=True, help="Command, screenshot path, URL, or artifact ref.")
+    p_pr.add_argument("--level", choices=["built", "wired", "verified-ui"], default="")
+    p_pr.add_argument("--ref", required=True)
     p_pr.add_argument("--result", choices=["pass", "fail", "info"], default="pass")
-    p_pr.add_argument("--note", default="", help="Observed metric, exit code, or visual check result.")
+    p_pr.add_argument("--note", default="")
 
-    p_loop = sub.add_parser("loop", help="Open or close an open loop.")
-    loop_sub = p_loop.add_subparsers(dest="loop_cmd", required=True)
-    p_la = loop_sub.add_parser("add", help="Add an open loop.")
-    p_la.add_argument("text", help="Description of open loop or blocker.")
-    p_lc = loop_sub.add_parser("close", help="Close an open loop.")
-    p_lc.add_argument("ref", help="Loop ID (e.g. L1) or text substring.")
+    p_gap = sub.add_parser("gap", help="Log an honest verification gap.")
+    p_gap.add_argument("--kind", choices=["human-only", "untested"], default="untested")
+    p_gap.add_argument("text")
+
+    p_lp = sub.add_parser("loop", help="Open or close an open loop.")
+    lsub = p_lp.add_subparsers(dest="loop_cmd", required=True)
+    lsub.add_parser("add").add_argument("text")
+    p_lc = lsub.add_parser("close")
+    p_lc.add_argument("ref")
     p_lc.add_argument("--note", default="")
 
-    p_def = sub.add_parser("defer", help="Park an out-of-scope tangent without editing unasked files.")
-    p_def.add_argument("text", help="Deferred idea/bug/refactor.")
-    p_def.add_argument("--reason", default="Out of current scope")
+    p_df = sub.add_parser("defer", help="Park an out-of-scope tangent.")
+    p_df.add_argument("text")
+    p_df.add_argument("--reason", default="Out of current scope")
 
-    p_wait = sub.add_parser("wait", help="Track a timely/async wait instead of blocking shell sleep.")
-    wait_sub = p_wait.add_subparsers(dest="wait_cmd", required=True)
-    p_wa = wait_sub.add_parser("add", help="Add a timely wait.")
+    p_wt = sub.add_parser("wait", help="Track a timely/async wait.")
+    wsub = p_wt.add_subparsers(dest="wait_cmd", required=True)
+    p_wa = wsub.add_parser("add")
     p_wa.add_argument("--what", required=True)
     p_wa.add_argument("--check-at", default="")
     p_wa.add_argument("--mechanism", choices=["wakeup", "monitor", "cron", "manual"], default="wakeup")
-    p_wc = wait_sub.add_parser("close", help="Close a timely wait.")
-    p_wc.add_argument("ref", help="Wait ID (e.g. W1) or substring.")
+    p_wc = wsub.add_parser("close")
+    p_wc.add_argument("ref")
     p_wc.add_argument("--note", default="")
 
-    p_st = sub.add_parser("status", help="Show current materialized ledger state.")
-    p_st.add_argument("--json", action="store_true", help="Output JSON.")
+    p_fb = sub.add_parser("feedback", help="Record human standup verdict (approved|rejected) so future runs learn.")
+    p_fb.add_argument("--verdict", choices=["approved", "rejected"], required=True)
+    p_fb.add_argument("--note", required=True, help="Why it was approved or rejected.")
 
+    p_rc = sub.add_parser("recall", help="Hybrid FTS5 + local vector recall of past rejections, open loops, and inspirations.")
+    p_rc.add_argument("query")
+    p_rc.add_argument("--limit", type=int, default=5)
+    p_rc.add_argument("--json", action="store_true")
+
+    p_status = sub.add_parser("status", help="Show current session state.")
+    p_status.add_argument("--json", action="store_true")
+
+    sub.add_parser("stats", help="Show local self-audit telemetry from SQLite.")
     return p
 
 
@@ -373,56 +271,81 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     root = find_root(args.root)
+    repo = str(root)
+    ensure_git_exclude(root)
 
-    if args.cmd == "init":
-        tasks = [t.strip() for t in args.tasks.split("|") if t.strip()] if args.tasks else []
-        append_event(root, {"event": "init", "goal": args.goal, "scope": args.scope, "tasks": tasks})
-        print(f"Initialized ledger at {ledger_path(root)} ({len(tasks)} tasks).")
-    elif args.cmd == "task":
-        if args.task_cmd == "add":
-            append_event(root, {"event": "task_add", "title": args.title})
-            print(f"Added task: {args.title}")
-        elif args.task_cmd == "done":
-            append_event(root, {"event": "task_done", "ref": args.ref, "note": args.note})
-            print(f"Marked done: {args.ref}")
-        elif args.task_cmd == "status":
-            append_event(root, {"event": "task_status", "ref": args.ref, "status": args.status, "note": args.note})
-            print(f"Updated {args.ref} -> {args.status}")
-    elif args.cmd == "prior-art":
-        append_event(root, {"event": "prior_art", "kind": args.kind, "source": args.source, "takeaway": args.takeaway})
-        print(f"Logged {args.kind} prior art: {args.source}")
-    elif args.cmd == "proof":
-        append_event(root, {"event": "proof", "kind": args.kind, "ref": args.ref, "result": args.result, "note": args.note})
-        print(f"Logged {args.kind} proof ({args.result}): {args.ref}")
-    elif args.cmd == "loop":
-        if args.loop_cmd == "add":
-            append_event(root, {"event": "loop_add", "text": args.text})
-            print(f"Opened loop: {args.text}")
-        elif args.loop_cmd == "close":
-            append_event(root, {"event": "loop_close", "ref": args.ref, "note": args.note})
-            print(f"Closed loop: {args.ref}")
-    elif args.cmd == "defer":
-        append_event(root, {"event": "defer", "text": args.text, "reason": args.reason})
-        print(f"Deferred tangent: {args.text}")
-    elif args.cmd == "wait":
-        if args.wait_cmd == "add":
-            append_event(root, {
-                "event": "wait_add",
-                "what": args.what,
-                "check_at": args.check_at,
-                "mechanism": args.mechanism,
-            })
-            print(f"Logged timely wait [{args.mechanism}]: {args.what}")
-        elif args.wait_cmd == "close":
-            append_event(root, {"event": "wait_close", "ref": args.ref, "note": args.note})
-            print(f"Closed timely wait: {args.ref}")
-    elif args.cmd == "status":
-        state = materialize_state(read_events(root))
-        if args.json:
-            print(json.dumps(state, indent=2, ensure_ascii=False))
-        else:
-            print_human_status(state)
-
+    store = StandupStore(default_db_path(args.db))
+    try:
+        if args.cmd == "init":
+            tasks = [t.strip() for t in args.tasks.split("|") if t.strip()] if args.tasks else []
+            sid = store.start_session(repo, args.goal, args.scope, tasks)
+            print(f"Initialized session #{sid} ({len(tasks)} tasks) in {store.db_path}")
+        elif args.cmd == "batch":
+            raw = args.json_str.strip() if args.json_str else sys.stdin.read().strip()
+            payload = json.loads(raw)
+            counts = apply_batch(store, repo, payload)
+            print(f"Batch applied: {json.dumps(counts)}")
+        elif args.cmd == "task":
+            if args.task_cmd == "add":
+                ref = store.add_task(repo, args.title)
+                print(f"Added {ref}: {args.title}")
+            elif args.task_cmd == "done":
+                ref = store.update_task(repo, args.ref, "done", args.note)
+                print(f"Marked done: {ref}")
+            elif args.task_cmd == "status":
+                ref = store.update_task(repo, args.ref, args.status, args.note)
+                print(f"Updated {ref} -> {args.status}")
+        elif args.cmd in ("inspire", "prior-art"):
+            store.add_inspire(repo, args.kind, args.source, args.takeaway)
+            print(f"Logged {args.kind} inspiration: {args.source}")
+        elif args.cmd == "step":
+            ref = store.upsert_step(repo, args.title, args.did, args.saw, args.media, args.underneath, args.choice, args.wait_ms, args.status)
+            print(f"Logged step {ref} [{args.status}]: {args.title}")
+        elif args.cmd == "proof":
+            store.add_proof(repo, args.kind, args.ref, args.result, args.level, args.note)
+            print(f"Logged {args.kind} proof ({args.result}): {args.ref}")
+        elif args.cmd == "gap":
+            ref = store.add_gap(repo, args.kind, args.text)
+            print(f"Logged gap {ref} [{args.kind}]: {args.text}")
+        elif args.cmd == "loop":
+            if args.loop_cmd == "add":
+                ref = store.add_loop(repo, args.text)
+                print(f"Opened loop {ref}: {args.text}")
+            elif args.loop_cmd == "close":
+                ref = store.close_loop(repo, args.ref, args.note)
+                print(f"Closed loop: {ref or 'not found'}")
+        elif args.cmd == "defer":
+            store.add_defer(repo, args.text, args.reason)
+            print(f"Deferred tangent: {args.text}")
+        elif args.cmd == "wait":
+            if args.wait_cmd == "add":
+                ref = store.add_wait(repo, args.what, args.check_at, args.mechanism)
+                print(f"Logged wait {ref} [{args.mechanism}]: {args.what}")
+            elif args.wait_cmd == "close":
+                ref = store.close_wait(repo, args.ref, args.note)
+                print(f"Closed wait: {ref or 'not found'}")
+        elif args.cmd == "feedback":
+            store.add_feedback(repo, args.verdict, args.note)
+            print(f"Saved human feedback [{args.verdict}]: {args.note}")
+        elif args.cmd == "recall":
+            hits = store.recall(repo, args.query, limit=args.limit)
+            if args.json:
+                print(json.dumps(hits, indent=2, ensure_ascii=False))
+            elif not hits:
+                print("No matching past items.")
+            else:
+                for h in hits:
+                    print(f"[{h['kind']}:{h['status']} score={h['score']}] {h['title']} {('(' + h['source'] + ')') if h['source'] else ''}")
+        elif args.cmd == "status":
+            state = store.materialize_state(repo)
+            if args.json:
+                print(json.dumps(state, indent=2, ensure_ascii=False))
+            else:
+                print_human_status(state)
+        elif args.cmd == "stats":
+            print(json.dumps(store.telemetry(repo), indent=2))
+    finally:
+        store.close()
     return 0
 
 

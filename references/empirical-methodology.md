@@ -42,7 +42,7 @@ To prevent inflated rates, three classes of measurement noise were explicitly st
 - **116 auto-compactions** across **57%** (`32 / 56`) of full sessions plus **237 manual `/compact`** commands in prompt history—erasing unlogged tasks and intermediate changes.
 - In long sessions (15+ turns, `n = 158`): **27.2%** hit sidetracking/unasked edits, **15.2%** required explicit user instructions to track progress in a file, and **15.2%** had manual async/timely wait chasing.
 
-### C. Default Blindness to Prior Art & Inspiration
+### C. Default Blindness to Inspirations & Existing Patterns
 - Top-level `WebSearch` represented just **0.19%** (`111 / 58,883`) of all top-level tool calls.
 - Across **36 substantive design/product/UI/architecture sessions**, only **11.1%** (`4 / 36`) ran a proactive top-level inspiration/benchmark search before user prompting; **61.1%** (`22 / 36`) ran zero inspiration search even including all 923 subagents.
 - In long sessions (15+ turns, `n = 158`), **31.0%** (`49 / 158`) required the user to explicitly ask the agent to look up best practices, competitors, or existing codebase UI patterns.

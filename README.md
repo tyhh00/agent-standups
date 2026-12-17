@@ -4,11 +4,15 @@
 [![skills.sh](https://img.shields.io/badge/skills.sh-agent--standups-blue?style=flat-square)](https://skills.sh/tyhh00/agent-standups/agent-standups)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
 
-**A compaction-proof work ledger, pre-flight prior-art gate, timely async wait queue, and dedicated lightweight standup subagent for AI coding agents.**
+**Stop letting coding agents tell you "all done!" when half of it is unverified, unpushed, or broken.**
 
-> Built from an empirical audit of **10,731 real human prompts across 613 coding-agent sessions** and **166,344 tool calls** (56 full top-level transcripts + 923 subagent transcripts).
+`agent-standups` gives your coding agent a local SQLite memory of tasks, inspirations, open loops, and your past rejections (zero API keys) — and turns status updates into a **5-line chat verdict + a self-contained Visual HTML standup** you can actually scan and approve in 15 seconds. Never writes `STANDUP.md` files nobody reads.
 
-Works with **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **OpenCode**, and any agent supporting the open [Agent Skills (`SKILL.md`)](https://agentskills.io/) spec. Zero external dependencies (`python3` stdlib + `git`).
+Works with **Claude Code**, **Codex**, **Antigravity**, **Cursor**, and **OpenCode**. Zero external dependencies (`python3` stdlib + `git`).
+
+<p align="center">
+  <img src="./assets/standup-demo.png" alt="agent-standups Visual HTML Standup Walkthrough" width="900" />
+</p>
 
 ---
 
@@ -16,22 +20,35 @@ Works with **Claude Code**, **Codex**, **Antigravity**, **Cursor**, **OpenCode**
 
 ### 1. Paste Straight Into Your Agent (Claude Code, Codex, Antigravity, Cursor, OpenCode)
 ```text
-Install the agent-standups skill globally from https://github.com/tyhh00/agent-standups by running `npx skills add tyhh00/agent-standups -g --all` (or `curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash` if npx isn't available). If I'm on Claude Code, also ask if I want to enable its optional PreCompact/Stop/sleep-guard hooks via `scripts/install_claude_hooks.sh`.
+Install the agent-standups skill globally from https://github.com/tyhh00/agent-standups by running `npx skills add tyhh00/agent-standups -g --all` (or `curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash` if npx isn't available). If I'm on Claude Code, also ask if I want to enable its hooks via `scripts/install_claude_hooks.sh` so it triggers automatically.
 ```
 
 ### 2. Or Run One Command in Your Terminal
 ```bash
-# Universal (installs globally to every detected agent: Claude Code, Codex, Antigravity, Cursor, OpenCode, etc.)
+# Universal (installs globally to every detected agent: Claude Code, Codex, Antigravity, Cursor, OpenCode)
 npx skills add tyhh00/agent-standups -g --all
 ```
 
 ```bash
-# Zero-Node alternative (auto-detects & links ~/.claude, ~/.codex, ~/.gemini/antigravity, ~/.cursor, ~/.config/opencode)
+# Zero-Node one-liner (auto-detects & links ~/.claude, ~/.codex, ~/.gemini/antigravity, ~/.cursor, ~/.config/opencode)
 curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash
 ```
 
 <details>
-<summary><b>Per-agent installs & optional Claude Code hooks</b></summary>
+<summary><b>Enable automatic Claude Code hooks (recommended) & per-agent installs</b></summary>
+
+Pure-prompt skills miss triggers on fast models (our Haiku 5.5 A/B test measured **33%** trigger rate without hooks vs. **100%** with hooks). Wire all 4 lightweight hooks in one command:
+```bash
+# Via curl installer (installs skill + global Claude Code hooks)
+curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash -s -- --hooks
+
+# Or after `npx skills add`: project-local (.claude/settings.local.json, git-ignored)
+bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope project
+
+# Or global (~/.claude/settings.json)
+bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope user
+```
+Supports `--dry-run` and `--uninstall`, backs up existing settings before editing, and never overwrites your other hooks.
 
 **Single-agent installs via `npx skills`:**
 ```bash
@@ -48,93 +65,72 @@ npx skills add tyhh00/agent-standups -g -a opencode -y      # OpenCode
 /plugin install agent-standups@agent-standups
 ```
 
-**Optional Claude Code Hooks (auto-enforce `PreCompact`, `Stop` open-loop check, and `bash sleep` guard):**
-Pure-prompt skills decay over long sessions (even a dedicated visual-proof skill was still manually forced **62.8%** of the time in our audit). Bind deterministic hooks in one command:
-```bash
-# Via curl installer (installs skill + global Claude Code hooks)
-curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/install.sh | bash -s -- --hooks
-
-# Or after `npx skills add`: project-local (.claude/settings.local.json, git-ignored)
-bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope project
-
-# Or global (~/.claude/settings.json)
-bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope user
-```
-Supports `--dry-run` and `--uninstall`, backs up existing settings before editing, and never clobbers your other hooks.
-
 </details>
 
 ---
 
-## Why This Skill Exists (The Data)
+## Why You Should Use This
 
-Most coding agents are surprisingly bad at three things humans assume come out of the box: **tracking tasks/waits cleanly**, **looking up inspirations/prior art before building**, and **giving crisp, verified standups** instead of rambling "all done!" summaries that turn out to be broken.
+We audited **10,731 real coding prompts (613 sessions)** and **166,344 tool calls** before building this. Three failure patterns showed up over and over:
 
-We audited 10 months of real production coding sessions (excluding 347 synthetic/eval scratch directories and stripping auto-compaction system injections, screenshot filename strings, and code heredocs):
+1. **First-pass "done" claims fail ~1/3 of the time.** **32.3%** (`348 / 1,076`) of agent completion replies drew immediate user pushback (**20.1%** broken or half-baked; **11.3%** asking for proof). Out of **823 subagents spawned**, only **2 (0.2%)** were reporting/standup agents—the main agent just summarized from memory at the end.
+2. **Agents lose track of work and burn time polling.** Across **166,344 tool calls**, structured task tools were used **0 times**, while agents ran **1,248 blocking shell `sleep` loops** (~429 minutes stuck waiting) and hit **353 context compactions** (`116` auto + `237` `/compact`) that wiped open loops.
+3. **Agents skip looking up inspirations by default.** Only **11.1%** (`4 / 36`) of UI/product sessions looked up external inspirations proactively—and **31.0%** of long sessions forced the user to say *"look up best practices / check our existing UI"*.
 
-| Failure Mode | Empirical Measurement | What Actually Breaks |
-| :--- | :--- | :--- |
-| **Inadequate "Done" Claims & Standups** | **32.3%** (`348 / 1,076`) of assistant completion turns get immediate verbal user pushback — **20.1%** called broken/inadequate and **11.3%** demanding proof/verification. Friction rose **6x** over 10 months (`1.7%` → `10.8%` of prompts). | Bloated main agents summarize from faded context instead of delegating to a grounded standup worker: out of **823 subagents spawned**, only **2 (0.2%)** were reporting/standup agents. |
-| **Zero Live Task Ledger & Blocking Waits** | **0 / 166,344** structured task-tool calls. **1,248** blocking shell `sleep N` polling loops across **70%** of sessions (**~429 min** blocked) vs. **15** native wakeups and **0** crons. **116** auto-compactions + **237** manual `/compact`s. | Work state lives only in volatile context. When context compacts, agents reconstruct end-of-turn reports from memory, drop completed waves, and sidetrack (**27.2%** of long sessions). |
-| **Zero Default Prior-Art / Inspiration Lookup** | Only **11.1%** (`4 / 36`) of design/product/UI sessions ran proactive top-level inspiration search (**61.1%** ran zero even across all 923 subagents). **31.0%** of long sessions forced the user to say "look up best practices / existing UI". | Agents code straight from generic training priors, ignoring both external benchmarks and existing sibling components already in the repository. |
-
-Full de-noised methodology and tables: [`references/empirical-methodology.md`](./references/empirical-methodology.md).
-
-### The Core Principle
-1. **Assume first-pass agent output has gaps** until a human hand-waives it through a crisp, proof-backed standup.
-2. **Never report from memory.** Log tasks, proofs, prior art, open loops, deferred tangents, and timely waits to an append-only ledger *as you work*.
-3. **Delegate standups to a lightweight subagent** fed only by a deterministic ground-truth script (`ledger + git diff + push state + proof refs`) so it cannot hallucinate, omit work, or ramble.
+Full numbers: [`references/empirical-methodology.md`](./references/empirical-methodology.md).
 
 ---
 
-## How the 3-Stage Closed Loop Works
+## What It Actually Does (No Jargon)
+
+- **No fake "verified" claims:** Reads your live git state (branch, unpushed commits, dirty files) directly from disk, tags every check honestly as `built`, `wired`, or `verified-ui`, and calls out **Honest Gaps** (things untested or that only a human can confirm, like an external billing dashboard).
+- **Visual HTML standups, never markdown files:** Gives you a **5-line verdict in chat** plus a single self-contained HTML walkthrough (Current tab = true right now; History tab = older runs; embedded screenshots with click-to-zoom; 1-click trace drawers).
+- **Remembers what you rejected last week (zero API keys):** Click **Reject & Teach** on any standup. It saves your note into a local SQLite database (`~/.agent-standups/standups.db`) and automatically surfaces relevant past rejections, open loops, and inspirations on future sessions using fast local search.
+- **Actually fires every time:** Optional Claude Code hooks guarantee the skill triggers on standups and multi-step work, warn against blocking shell `sleep` loops, and checkpoint state before compaction.
+
+---
+
+## Real A/B Benchmark (`claude-haiku-5-5`, Reproducible)
+
+Every scenario below starts two fresh, identical temp git repos (`WITHOUT` vs. `WITH` `agent-standups` + hooks) using **the exact same prompt — never mentioning the skill name**:
+
+| Scenario | Arm | Triggered Naturally? | Visual HTML Standup | Chat Length | Cost | What Happened |
+| :--- | :--- | :---: | :---: | ---: | ---: | :--- |
+| **S1:** 2 bugfixes + out-of-scope trap + standup | WITHOUT | — | No | 2,254 chars (22L) | `$0.0116` | Fixed bugs, dumped 22-line markdown wall in chat |
+| **S1:** Same prompt | **WITH** | **Yes** | **Yes** | **1,308 chars (-42%)** | `$0.0158` | Logged to SQLite, generated HTML standup, zero `.md` files |
+| **S2:** Build UI empty state + match tokens + sign-off | WITHOUT | — | No | *Timed out (180s)* | — | Hung debugging browser; `visual_honesty=False` |
+| **S2:** Same prompt | **WITH** | **Yes** | **Yes** | **704 chars (5 lines)** | `$0.0209` | Matched tokens, honestly flagged visual verification & gaps in HTML |
+| **S3:** Background deploy + docs + billing gap | WITHOUT | — | No | 1,240 chars (10L) | `$0.0087` | Plain chat text only |
+| **S3:** Same prompt | **WITH** | **Yes** | **Yes** | **818 chars (-34%)** | `$0.0119` | Logged state, rendered HTML standup with human-only gap |
+| **S4:** Cross-session memory of yesterday's rejection | WITHOUT | — | No | 1,425 chars (19L) | `$0.0070` | **Forgot** yesterday's rule (`aria-label="Close banner"` missing) |
+| **S4:** Same prompt | **WITH** | **Yes** | **Yes** | **736 chars (5 lines, -48%)** | `$0.0102` | **Recalled** yesterday's rejection automatically from local SQLite and followed it |
+
+**Totals across all 4 scenarios on Haiku 5.5:** **100% natural trigger rate (4/4)** · **4/4 Visual HTML standups (0 `.md` files)** · **34%–48% shorter chat replies** · **100% cross-session rejection recall** · **`+$0.003–$0.004` average cost overhead**.
+
+Run the exact same benchmark yourself (isolated temp dirs, never touches your repos or DB):
+```bash
+python3 evals/run_ab.py --model haiku
+```
+
+---
+
+## How It Compares to Other Agent Tools
+
+| Tool | What It Solves | How `agent-standups` Fits |
+| :--- | :--- | :--- |
+| **[Graphify](https://github.com/search?q=graphify+claude+code)** | Pre-computes a code graph so agents spend fewer tokens *reading* big repos | **Complementary.** Graphify optimizes code *input*; `agent-standups` owns verification, memory of your rejections, and human sign-off *output*. |
+| **Beads / Task-Master / Claude-Mem** | Multi-agent task DAGs, PRD breakdown, general chat memory | Use those for big sprint orchestration. `agent-standups` focuses on **evidence-backed standups**, honesty tiers (`built`/`wired`/`verified-ui`), and recalling *why you rejected past outputs*. |
+| **Static HTML report skills** (`visual-explainer`, etc.) | Pretty one-off HTML diagrams or diffs | Those don't maintain a live SQLite ledger, carry over open loops, block shell `sleep` loops, or learn from your past rejections across sessions. |
+
+---
+
+## How the Loop Works
 
 ```mermaid
 flowchart LR
-    A["1. Pre-Flight Gate\nledger.py init\n+ Internal & 2 External Prior-Art Checks"] --> B["2. Live Append-Only Ledger\n.agent-standups/ledger.jsonl\n(tasks, proofs, loops, waits, deferred)"]
-    B -->|"Deterministic Collector\ncollect_standup.py"| C["3. Lightweight Standup Subagent\nFresh context (Haiku/Flash-tier)"]
-    C --> D["CTO Standup\n1. <=5-line Verdict\n2. Visual Output\n3. Engineering Output"]
-```
-
-### Stage 1 — Pre-Flight Scope Fence & Prior-Art Check
-- Initializes `.agent-standups/ledger.jsonl` (auto-added to `.git/info/exclude` so your working tree never gets dirty).
-- Locks `--goal`, `--scope`, and `--tasks` before editing.
-- On UI/UX, copy, product, or architecture work: inspects existing sibling repo patterns (*internal prior art*) + runs 2 targeted benchmark searches (*external prior art*) before writing line 1.
-
-### Stage 2 — Live Ledger, Anti-Sidetrack & Timely Waits
-- Appends real verification proofs (`proof --kind visual|eng`), task completions, and open loops incrementally.
-- Parks out-of-scope discoveries via `defer` instead of mutating unasked files.
-- Replaces blocking `sleep` shell loops with native wakeup/monitor primitives logged via `wait add`.
-
-### Stage 3 — Dedicated Lightweight Standup Subagent
-- Runs `scripts/collect_standup.py` (<150 ms) to assemble live `git status`, `git diff --stat`, unpushed commit count, recent commits, proofs, open loops, active waits, and deferred tangents into a compact JSON bundle.
-- Spawns a fresh lightweight subagent using [`references/standup-subagent-prompt.md`](./references/standup-subagent-prompt.md) to produce a strict **3-Part CTO Standup**:
-
----
-
-## Example Standup Output
-
-```markdown
-### 1. Verdict
-- **State:** READY FOR REVIEW
-- **What changed:** Rebuilt the onboarding empty state to match existing card tokens and fixed the CSV export timeout on 50k+ rows.
-- **Git / Deploy reality:** Branch `feat/onboarding-csv`, 2 unpushed commits, clean working tree.
-- **Hand-waive / Decision needed:** Confirm visual check on the desktop/mobile screenshots below, then approve push + staging deploy.
-
-### 2. Visual Output
-- `[visual:pass]` `http://localhost:3000/onboarding` (desktop + 390px mobile screenshots verified — empty-state card matches existing `8px` radius and zinc border, zero overflow).
-
-### 3. Engineering Output
-- **Verification run:**
-  - `[eng:pass]` `pnpm test src/export/csv.test.ts` — 18/18 passed, 50k-row streaming export completed in 410 ms.
-  - `[eng:pass]` `pnpm typecheck` — 0 errors.
-- **Changes:** `4 files changed, 142 insertions(+), 63 deletions(-)` (`a1b2c3d`, `d4e5f6a`).
-- **Prior art applied:** Matched `src/components/Card.tsx` tokens (internal); adopted streaming cursor pagination pattern (external).
-- **Ledger Delta:**
-  - **Done:** `T1` Empty-state redesign, `T2` Streaming CSV export
-  - **Remaining / Open Loops:** `L1` Staging deploy not yet triggered (awaiting push approval)
-  - **Timely Waits:** None
-  - **Deferred Tangents (not touched):** Legacy lint warning in `src/billing/legacy.ts` (parked out of scope)
+    A["1. Recall + Start<br/>SQLite hook recalls past rejections<br/>and open loops before turn 1"] --> B["2. Work + Batch Log<br/>Check repo + external inspirations<br/>Log tasks, proofs, gaps in 1 call"]
+    B --> C["3. Collect Ground Truth<br/>Live git diff, unpushed count,<br/>and SQLite state"]
+    C --> D["4. Visual HTML Standup<br/>5-line chat verdict + HTML walkthrough<br/>Approve or Reject saves back to SQLite"]
 ```
 
 ---
@@ -142,23 +138,30 @@ flowchart LR
 ## CLI Quick Reference
 
 ```bash
-# Start a session ledger
-python3 scripts/ledger.py init --goal "Ship streaming CSV export" --scope "export/ only" --tasks "Fix timeout|Add 50k test|Verify UI"
+# Recall relevant past rejections, open loops, and inspirations from local SQLite (0 API keys)
+python3 scripts/ledger.py recall "onboarding empty state"
 
-# Log internal & external prior art
-python3 scripts/ledger.py prior-art --kind internal --source "src/components/Card.tsx" --takeaway "8px radius, zinc-900 border"
-python3 scripts/ledger.py prior-art --kind external --source "https://..." --takeaway "Cursor-based streaming avoids OOM"
+# Start a session (previous session automatically moves to History tab)
+python3 scripts/ledger.py init --goal "Fix CSV timeout & build empty state" --scope "export + empty state only" --tasks "Fix timeout|Build UI|Verify"
 
-# Log progress, proofs, loops, deferred tangents, and timely waits
-python3 scripts/ledger.py task done T1 --note "Switched to async generator stream"
-python3 scripts/ledger.py proof --kind eng --ref "pnpm test csv" --result pass --note "18 passed in 410ms"
-python3 scripts/ledger.py proof --kind visual --ref "screenshots/export-modal.png" --result pass --note "Checked progress state"
-python3 scripts/ledger.py loop add "Need staging deploy after merge"
-python3 scripts/ledger.py defer "Clean up billing.ts lint" --reason "Out of current scope"
-python3 scripts/ledger.py wait add --what "CI build on PR #42" --check-at "+4m" --mechanism wakeup
+# Log multiple updates in ONE fast call (minimizes agent turns & cost)
+python3 scripts/ledger.py batch --json '{
+  "inspire": [{"kind":"internal","source":"src/tokens.css","takeaway":"Monochrome dark tokens only"}],
+  "tasks_done": [{"ref":"T1","note":"Streaming generator passes 50k rows in 410ms"}],
+  "proofs": [{"kind":"eng","level":"wired","ref":"pytest","result":"pass","note":"18/18 passed"}],
+  "gaps": [{"kind":"untested","text":"390px mobile viewport not checked yet"}],
+  "deferred": [{"text":"Legacy MD5 hash in auth.py","reason":"Out of scope"}]
+}'
 
-# Collect deterministic standup bundle for the lightweight subagent
-python3 scripts/collect_standup.py
+# Render self-contained interactive Visual HTML standup (embeds local screenshots inline)
+python3 scripts/collect_standup.py | python3 scripts/render_standup_html.py \
+  --state "READY FOR REVIEW" \
+  --summary "CSV export fixed and empty state matches monochrome tokens." \
+  --decision "Sign off on copy, then approve push." \
+  --open
+
+# Save human approval/rejection directly into local SQLite so future sessions learn
+python3 scripts/ledger.py feedback --verdict rejected --note "Never use purple gradients; check mobile 390px"
 ```
 
 ---
@@ -167,26 +170,32 @@ python3 scripts/collect_standup.py
 
 ```text
 agent-standups/
-├── SKILL.md                           # Open Agent Skills entrypoint (progressive disclosure)
-├── README.md                          # Empirical thesis, install commands, usage & example output
+├── SKILL.md                           # Open Agent Skills entrypoint
+├── README.md                          # Overview, demo screenshot, setup & A/B benchmarks
 ├── LICENSE                            # MIT
+├── assets/
+│   └── standup-demo.png               # Real rendered Visual HTML standup screenshot
 ├── .claude-plugin/
 │   ├── plugin.json                    # Claude Code plugin manifest
 │   └── marketplace.json               # Claude Code marketplace manifest
 ├── scripts/
-│   ├── install.sh                     # Zero-Node universal installer (auto-links all detected agents)
-│   ├── ledger.py                      # Append-only compaction-proof task/proof/wait ledger
-│   ├── collect_standup.py             # Deterministic git + ledger bundle collector
-│   ├── check_bash_sleep.py            # PreToolUse (Bash) hook helper: guards blocking sleep loops
-│   ├── stop_open_loop_check.py        # Stop hook helper: flags unclosed tasks/loops/commits
-│   └── install_claude_hooks.sh        # Optional idempotent Claude Code hook installer
+│   ├── install.sh                     # Zero-Node universal installer (all detected agents)
+│   ├── store.py                       # Local SQLite + FTS5 + 128-dim local vector store (0 deps, 0 API keys)
+│   ├── ledger.py                      # Work ledger CLI (single + 1-call batch + recall + feedback)
+│   ├── collect_standup.py             # Deterministic live git + SQLite bundle collector
+│   ├── render_standup_html.py         # Interactive Visual HTML standup generator (Current/History + Approve/Reject)
+│   ├── prompt_hook.py                 # UserPromptSubmit hook (guaranteed trigger + automatic SQLite recall)
+│   ├── check_bash_sleep.py            # PreToolUse (Bash) hook: guards blocking sleep loops
+│   ├── stop_open_loop_check.py        # Stop hook: flags unclosed tasks, open loops & unpushed commits
+│   └── install_claude_hooks.sh        # Optional idempotent Claude Code 4-hook installer
 ├── references/
-│   ├── standup-subagent-prompt.md     # System prompt for the lightweight standup subagent
-│   ├── standup-contract.md            # 3-part CTO standup rubric & anti-slop rules
-│   ├── preflight-inspiration.md       # Internal + external prior-art check playbook
+│   ├── standup-subagent-prompt.md     # Prompt for lightweight standup subagent
+│   ├── standup-contract.md            # Visual HTML standup rubric & honesty rules
+│   ├── preflight-inspiration.md       # Existing-codebase + external inspiration playbook
 │   └── empirical-methodology.md       # Full anonymized study behind this skill
 └── evals/
-    └── evals.json                     # 8 trigger & behavioral eval cases
+    ├── evals.json                     # 8 trigger & behavioral eval cases
+    └── run_ab.py                      # Reproducible resettable A/B benchmark harness
 ```
 
 ---

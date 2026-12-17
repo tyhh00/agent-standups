@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Deterministic standup ground-truth collector for agent-standups.
-Combines .agent-standups/ledger.jsonl with live git state (branch, push delta, diffstat, commits)
-into a compact JSON bundle (<4 KB) for a fresh lightweight standup subagent.
+Deterministic standup ground-truth collector for agent-standups v2.
+Reads current session + history + telemetry from local SQLite (store.py)
+and combines with live git state into a compact JSON bundle.
 Zero external dependencies (Python 3 stdlib + git).
 """
 
@@ -15,7 +15,8 @@ from typing import Any, Dict, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from ledger import find_root, materialize_state, read_events, utc_now  # noqa: E402
+from ledger import find_root  # noqa: E402
+from store import StandupStore, default_db_path, utc_now  # noqa: E402
 
 
 def run_git(root: Path, args: List[str]) -> Optional[str]:
@@ -32,25 +33,21 @@ def run_git(root: Path, args: List[str]) -> Optional[str]:
 
 
 def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
-    inside = run_git(root, ["rev-parse", "--is-inside-work-tree"])
-    if inside != "true":
+    if run_git(root, ["rev-parse", "--is-inside-work-tree"]) != "true":
         return {"is_git_repo": False}
 
     branch = run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) or "detached"
     head_sha = run_git(root, ["rev-parse", "--short", "HEAD"]) or "none"
     upstream = run_git(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
 
-    ahead = 0
-    behind = 0
+    ahead, behind = 0, 0
     if upstream:
         ab = run_git(root, ["rev-list", "--left-right", "--count", f"HEAD...{upstream}"])
         if ab and len(ab.split()) == 2:
             ahead, behind = int(ab.split()[0]), int(ab.split()[1])
 
     porcelain = run_git(root, ["status", "--porcelain"]) or ""
-    staged = 0
-    unstaged = 0
-    untracked = 0
+    staged = unstaged = untracked = 0
     dirty_files: List[str] = []
     for line in porcelain.splitlines():
         if not line:
@@ -67,9 +64,7 @@ def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
         if len(dirty_files) < 25:
             dirty_files.append(f"{code.strip()} {fp}")
 
-    diff_stat = run_git(root, ["diff", "--stat", "HEAD"]) or ""
-    if not diff_stat:
-        diff_stat = run_git(root, ["diff", "--cached", "--stat"]) or ""
+    diff_stat = run_git(root, ["diff", "--stat", "HEAD"]) or run_git(root, ["diff", "--cached", "--stat"]) or ""
     diff_lines = diff_stat.splitlines()
     if len(diff_lines) > 20:
         diff_stat = "\n".join(diff_lines[:18] + [f"... (+{len(diff_lines) - 19} more files)", diff_lines[-1]])
@@ -77,8 +72,7 @@ def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
     log_args = ["log", "-n", "8", "--pretty=format:%h %s (%cr)"]
     if since_iso:
         log_args.insert(1, f"--since={since_iso}")
-    recent_commits_raw = run_git(root, log_args) or ""
-    recent_commits = [c for c in recent_commits_raw.splitlines() if c]
+    recent_commits = [c for c in (run_git(root, log_args) or "").splitlines() if c]
 
     return {
         "is_git_repo": True,
@@ -96,21 +90,22 @@ def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
     }
 
 
-def build_bundle(root: Path) -> Dict[str, Any]:
-    events = read_events(root)
-    state = materialize_state(events)
-    git = collect_git_state(root, state.get("session_started_at"))
+def build_bundle(root: Path, db_path: Optional[Path] = None) -> Dict[str, Any]:
+    store = StandupStore(db_path or default_db_path())
+    try:
+        state = store.materialize_state(str(root))
+    finally:
+        store.close()
 
+    git = collect_git_state(root, state.get("session_started_at"))
     tasks = state["tasks"]
     pending_tasks = [t for t in tasks if t["status"] != "done"]
     done_tasks = [t for t in tasks if t["status"] == "done"]
 
     visual_proofs = [p for p in state["proofs"] if p["kind"] == "visual"]
     eng_proofs = [p for p in state["proofs"] if p["kind"] == "eng"]
-    failing_proofs = [p for p in state["proofs"] if p["result"] == "fail"]
-
-    prior_internal = [p for p in state["prior_art"] if p["kind"] == "internal"]
-    prior_external = [p for p in state["prior_art"] if p["kind"] == "external"]
+    steps = state.get("steps") or []
+    failing_proofs = [p for p in state["proofs"] if p["result"] == "fail"] + [s for s in steps if s.get("status") == "fail"]
 
     flags = {
         "ledger_missing": not state["initialized"],
@@ -118,9 +113,9 @@ def build_bundle(root: Path) -> Dict[str, Any]:
         "has_open_loops": len(state["open_loops"]) > 0,
         "has_active_waits": len(state["active_waits"]) > 0,
         "has_failing_proofs": len(failing_proofs) > 0,
-        "visually_verified": len(visual_proofs) > 0,
+        "visually_verified": len(visual_proofs) > 0 or any(s.get("media") for s in steps),
         "eng_verified": len(eng_proofs) > 0,
-        "prior_art_checked": (len(prior_internal) + len(prior_external)) > 0,
+        "inspirations_checked": len(state["inspirations"]) > 0,
         "has_unpushed_commits": bool(git.get("unpushed_commits", 0) > 0),
         "has_uncommitted_changes": bool(
             git.get("staged_count", 0) + git.get("unstaged_count", 0) + git.get("untracked_count", 0) > 0
@@ -131,18 +126,23 @@ def build_bundle(root: Path) -> Dict[str, Any]:
         "collected_at": utc_now(),
         "root": str(root),
         "flags": flags,
+        "telemetry": state.get("telemetry", {}),
         "ledger": {
+            "session_id": state.get("session_id"),
             "goal": state["goal"],
             "scope": state["scope"],
             "session_started_at": state["session_started_at"],
             "tasks_done": done_tasks,
             "tasks_remaining": pending_tasks,
-            "prior_art": state["prior_art"][-10:],
+            "steps": steps[-15:],
+            "inspirations": state["inspirations"][-10:],
             "visual_proofs": visual_proofs[-10:],
             "eng_proofs": eng_proofs[-15:],
+            "gaps": state.get("gaps", [])[-15:],
             "open_loops": state["open_loops"],
             "active_waits": state["active_waits"],
             "deferred_tangents": state["deferred"][-15:],
+            "history": state.get("history", [])[:10],
         },
         "git": git,
     }
@@ -151,25 +151,26 @@ def build_bundle(root: Path) -> Dict[str, Any]:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Collect deterministic standup ground-truth bundle.")
     parser.add_argument("--root", help="Explicit project root directory.")
+    parser.add_argument("--db", help="Explicit SQLite DB path.")
     parser.add_argument("--compact-note", action="store_true", help="Emit a brief plain-text checkpoint for PreCompact hooks.")
     args = parser.parse_args(argv)
 
     root = find_root(args.root)
-    bundle = build_bundle(root)
+    bundle = build_bundle(root, default_db_path(args.db) if args.db else None)
 
     if args.compact_note:
         l = bundle["ledger"]
         f = bundle["flags"]
         g = bundle["git"]
         if f["ledger_missing"]:
-            print("[agent-standups PreCompact] No active ledger found. If mid-task, run ledger.py init before continuing.")
+            print("[agent-standups PreCompact] No active session in SQLite. If mid-task, log state via ledger.py.")
             return 0
         print(
-            f"[agent-standups PreCompact Checkpoint] Goal: {l['goal']} | "
+            f"[agent-standups PreCompact Checkpoint] Session #{l['session_id']} Goal: {l['goal']} | "
             f"Tasks: {len(l['tasks_done'])} done / {len(l['tasks_remaining'])} remaining | "
             f"Open loops: {len(l['open_loops'])} | Active waits: {len(l['active_waits'])} | "
             f"Branch: {g.get('branch', 'n/a')} (unpushed={g.get('unpushed_commits', 0)}, dirty={f['has_uncommitted_changes']}). "
-            f"Resume from .agent-standups/ledger.jsonl after compaction."
+            f"Resume from SQLite via ledger.py status after compaction."
         )
         return 0
 

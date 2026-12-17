@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Opt-in Claude Code hook installer for agent-standups.
-# Safely merges PreCompact, PreToolUse (Bash sleep guard), and Stop (open-loop check)
-# into .claude/settings.local.json (default) or ~/.claude/settings.json (--scope user).
+# Opt-in Claude Code hook installer for agent-standups v2.
+# Safely merges UserPromptSubmit (guaranteed trigger + SQLite recall), PreCompact,
+# PreToolUse (Bash sleep guard), and Stop (open-loop check) into
+# .claude/settings.local.json (default) or ~/.claude/settings.json (--scope user).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCOPE="project"
@@ -71,8 +72,21 @@ dry_run = sys.argv[3] == "1"
 uninstall = sys.argv[4] == "1"
 
 MARKER = "agent-standups"
+OUR_SCRIPTS = ("prompt_hook.py", "collect_standup.py", "check_bash_sleep.py", "stop_open_loop_check.py")
 
 desired = {
+    "UserPromptSubmit": [
+        {
+            "matcher": "",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": f"python3 \"{script_dir / 'prompt_hook.py'}\"",
+                    "timeout": 5,
+                }
+            ],
+        }
+    ],
     "PreCompact": [
         {
             "matcher": "",
@@ -111,21 +125,16 @@ desired = {
     ],
 }
 
-if target.exists():
-    data = json.loads(target.read_text(encoding="utf-8"))
-else:
-    data = {}
-
+data = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
 hooks = data.setdefault("hooks", {})
 
 def is_ours(entry: dict) -> bool:
     for h in entry.get("hooks", []):
         cmd = str(h.get("command", ""))
-        if any(s in cmd for s in ("collect_standup.py", "check_bash_sleep.py", "stop_open_loop_check.py")):
+        if any(s in cmd for s in OUR_SCRIPTS):
             return True
     return False
 
-# Strip any previous agent-standups hooks cleanly (idempotent)
 for event_name in list(desired.keys()):
     existing_list = hooks.get(event_name, [])
     filtered = [e for e in existing_list if not is_ours(e)]

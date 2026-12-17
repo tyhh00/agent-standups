@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-plugin.json",
   "name": "agent-standups",
-  "version": "1.0.0",
-  "description": "Proactive compaction-proof task ledger, pre-flight prior-art check, timely async wait tracking, and dedicated lightweight subagent standups (succinct verdict + visual proof + engineering proof).",
+  "version": "2.0.0",
+  "description": "Local SQLite memory of past standup rejections/open loops (0 API keys), pre-flight inspiration check, Claude Code hooks, and interactive Visual HTML standups (never markdown files).",
   "author": {
     "name": "tyhh00",
     "url": "https://github.com/tyhh00"
