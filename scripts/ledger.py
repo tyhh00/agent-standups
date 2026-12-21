@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-CLI interface for the local SQLite + FTS5 + n-gram vector work ledger.
-Supports single commands AND `batch` (log multiple tasks/proofs/steps/gaps/defers in 1 call
-to cut agent turns and token overhead in half).
+CLI interface for the local SQLite + FTS5 + n-gram vector work ledger (v2.5).
+Hardened:
+- `find_root()` always resolves git toplevel even when invoked from a monorepo subdirectory
+- `ensure_git_exclude()` & `doctor` use `--git-common-dir` so git worktrees & submodules work cleanly
+- `batch` executes inside ONE atomic SQLite transaction and tolerates string/dict shorthands
 Zero external dependencies (Python 3 stdlib only).
 """
 
@@ -15,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from store import StandupStore, default_db_path, utc_now  # noqa: E402
+from store import StandupStore, default_db_path  # noqa: E402
 
 LEDGER_DIRNAME = ".agent-standups"
 
@@ -33,27 +35,37 @@ def run_git_ro(args: List[str], cwd: Optional[Path] = None) -> str:
         return ""
 
 
-def find_root(explicit_root: Optional[str] = None) -> Path:
-    if explicit_root:
-        return Path(explicit_root).resolve()
-    out = run_git_ro(["rev-parse", "--show-toplevel"])
+def find_root(start_dir: Optional[str] = None) -> Path:
+    """Resolve git repo toplevel from start_dir (or cwd), falling back to resolved path if not in git."""
+    base = Path(start_dir).expanduser().resolve() if start_dir else Path.cwd().resolve()
+    if base.is_file():
+        base = base.parent
+    probe = base if base.exists() else Path.cwd().resolve()
+    out = run_git_ro(["rev-parse", "--show-toplevel"], cwd=probe)
     if out:
-        return Path(out)
-    return Path.cwd().resolve()
+        return Path(out).resolve()
+    return base
+
+
+def resolve_git_exclude_path(root: Path) -> Optional[Path]:
+    """Return the active git info/exclude path (works for normal repos, worktrees, and submodules)."""
+    common = run_git_ro(["rev-parse", "--git-common-dir"], cwd=root)
+    if common:
+        cpath = Path(common)
+        if not cpath.is_absolute():
+            cpath = (root / cpath).resolve()
+        if cpath.is_dir():
+            return cpath / "info" / "exclude"
+    git_dir = root / ".git"
+    if git_dir.is_dir():
+        return git_dir / "info" / "exclude"
+    return None
 
 
 def ensure_git_exclude(root: Path) -> None:
-    git_dir = root / ".git"
-    if git_dir.is_file():
-        try:
-            content = git_dir.read_text(encoding="utf-8").strip()
-            if content.startswith("gitdir:"):
-                git_dir = (root / content.split(":", 1)[1].strip()).resolve()
-        except Exception:
-            return
-    if not git_dir.is_dir():
+    exclude = resolve_git_exclude_path(root)
+    if not exclude:
         return
-    exclude = git_dir / "info" / "exclude"
     try:
         exclude.parent.mkdir(parents=True, exist_ok=True)
         existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
@@ -119,75 +131,112 @@ def current_branch(root: Path) -> str:
 
 
 def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any], branch: str = "") -> Dict[str, int]:
-    """Apply a structured batch of events in one single CLI invocation."""
+    """Apply a structured batch of events atomically inside one SQLite transaction."""
+    if not isinstance(payload, dict):
+        raise ValueError("Batch payload must be a JSON object.")
     counts = {"init": 0, "tasks": 0, "inspire": 0, "steps": 0, "proofs": 0, "gaps": 0, "loops": 0, "deferred": 0, "waits": 0}
-    if payload.get("init"):
-        ini = payload["init"]
-        tasks = ini.get("tasks") or []
-        if isinstance(tasks, str):
-            tasks = [x.strip() for x in tasks.split("|") if x.strip()]
-        store.start_session(repo, ini.get("goal", "Session"), ini.get("scope", ""), tasks, branch=branch)
-        counts["init"] += 1
-    for t in payload.get("tasks_done") or []:
-        if isinstance(t, str):
-            store.update_task(repo, t, "done", branch=branch)
-        else:
-            store.update_task(repo, t.get("ref") or t.get("title", ""), t.get("status", "done"), t.get("note", ""), branch=branch)
-        counts["tasks"] += 1
-    for ins in payload.get("inspire") or []:
-        store.add_inspire(repo, ins.get("kind", "internal"), ins.get("source", ""), ins.get("takeaway", ""), branch=branch)
-        counts["inspire"] += 1
-    for st in payload.get("steps") or []:
-        store.upsert_step(
-            repo,
-            title=st.get("title", "Step"),
-            did=st.get("did", ""),
-            saw=st.get("saw", ""),
-            media=st.get("media", ""),
-            underneath=st.get("underneath", ""),
-            choice=st.get("choice", ""),
-            wait_ms=st.get("wait_ms"),
-            status=st.get("status", "pass"),
-            branch=branch,
-        )
-        counts["steps"] += 1
-    for pr in payload.get("proofs") or []:
-        store.add_proof(
-            repo,
-            kind=pr.get("kind", "eng"),
-            ref=pr.get("ref", ""),
-            result=pr.get("result", "pass"),
-            level=pr.get("level", ""),
-            note=pr.get("note", ""),
-            branch=branch,
-        )
-        counts["proofs"] += 1
-    for g in payload.get("gaps") or []:
-        if isinstance(g, str):
-            store.add_gap(repo, "untested", g, branch=branch)
-        else:
-            store.add_gap(repo, g.get("kind", "untested"), g.get("text", ""), branch=branch)
-        counts["gaps"] += 1
-    for lp in payload.get("loops") or []:
-        if isinstance(lp, str):
-            store.add_loop(repo, lp, branch=branch)
-        elif lp.get("close"):
-            store.close_loop(repo, lp["close"], lp.get("note", ""))
-        else:
-            store.add_loop(repo, lp.get("text", ""), branch=branch)
-        counts["loops"] += 1
-    for d in payload.get("deferred") or []:
-        if isinstance(d, str):
-            store.add_defer(repo, d, branch=branch)
-        else:
-            store.add_defer(repo, d.get("text", ""), d.get("reason", "Out of current scope"), branch=branch)
-        counts["deferred"] += 1
-    for w in payload.get("waits") or []:
-        if w.get("close"):
-            store.close_wait(repo, w["close"], w.get("note", ""))
-        else:
-            store.add_wait(repo, w.get("what", ""), w.get("check_at", ""), w.get("mechanism", "wakeup"), branch=branch)
-        counts["waits"] += 1
+    with store.transaction():
+        if isinstance(payload.get("init"), dict):
+            ini = payload["init"]
+            tasks = ini.get("tasks") or []
+            if isinstance(tasks, str):
+                tasks = [x.strip() for x in tasks.split("|") if x.strip()]
+            store.start_session(repo, str(ini.get("goal") or "Session"), str(ini.get("scope") or ""), tasks, branch=branch)
+            counts["init"] += 1
+        for t in payload.get("tasks_done") or []:
+            if isinstance(t, str):
+                store.update_task(repo, t, "done", branch=branch)
+            elif isinstance(t, dict):
+                store.update_task(repo, str(t.get("ref") or t.get("title") or ""), str(t.get("status") or "done"), str(t.get("note") or ""), branch=branch)
+            else:
+                continue
+            counts["tasks"] += 1
+        for ins in payload.get("inspire") or []:
+            if isinstance(ins, str):
+                store.add_inspire(repo, "internal", ins, ins, branch=branch)
+            elif isinstance(ins, dict):
+                store.add_inspire(repo, str(ins.get("kind") or "internal"), str(ins.get("source") or ""), str(ins.get("takeaway") or ""), branch=branch)
+            else:
+                continue
+            counts["inspire"] += 1
+        for st in payload.get("steps") or []:
+            if isinstance(st, str):
+                store.upsert_step(repo, title=st, branch=branch)
+            elif isinstance(st, dict):
+                w_ms = st.get("wait_ms")
+                try:
+                    w_ms = int(w_ms) if w_ms is not None else None
+                except (ValueError, TypeError):
+                    w_ms = None
+                store.upsert_step(
+                    repo,
+                    title=str(st.get("title") or "Step"),
+                    did=str(st.get("did") or ""),
+                    saw=str(st.get("saw") or ""),
+                    media=str(st.get("media") or ""),
+                    underneath=str(st.get("underneath") or ""),
+                    choice=str(st.get("choice") or ""),
+                    wait_ms=w_ms,
+                    status=str(st.get("status") or "pass"),
+                    branch=branch,
+                )
+            else:
+                continue
+            counts["steps"] += 1
+        for pr in payload.get("proofs") or []:
+            if isinstance(pr, str):
+                store.add_proof(repo, kind="eng", ref=pr, branch=branch)
+            elif isinstance(pr, dict):
+                store.add_proof(
+                    repo,
+                    kind=str(pr.get("kind") or "eng"),
+                    ref=str(pr.get("ref") or ""),
+                    result=str(pr.get("result") or "pass"),
+                    level=str(pr.get("level") or ""),
+                    note=str(pr.get("note") or ""),
+                    branch=branch,
+                )
+            else:
+                continue
+            counts["proofs"] += 1
+        for g in payload.get("gaps") or []:
+            if isinstance(g, str):
+                store.add_gap(repo, "untested", g, branch=branch)
+            elif isinstance(g, dict):
+                store.add_gap(repo, str(g.get("kind") or "untested"), str(g.get("text") or ""), branch=branch)
+            else:
+                continue
+            counts["gaps"] += 1
+        for lp in payload.get("loops") or []:
+            if isinstance(lp, str):
+                store.add_loop(repo, lp, branch=branch)
+            elif isinstance(lp, dict):
+                if lp.get("close"):
+                    store.close_loop(repo, str(lp["close"]), str(lp.get("note") or ""))
+                else:
+                    store.add_loop(repo, str(lp.get("text") or ""), branch=branch)
+            else:
+                continue
+            counts["loops"] += 1
+        for d in payload.get("deferred") or []:
+            if isinstance(d, str):
+                store.add_defer(repo, d, branch=branch)
+            elif isinstance(d, dict):
+                store.add_defer(repo, str(d.get("text") or ""), str(d.get("reason") or "Out of current scope"), branch=branch)
+            else:
+                continue
+            counts["deferred"] += 1
+        for w in payload.get("waits") or []:
+            if isinstance(w, str):
+                store.add_wait(repo, w, branch=branch)
+            elif isinstance(w, dict):
+                if w.get("close"):
+                    store.close_wait(repo, str(w["close"]), str(w.get("note") or ""))
+                else:
+                    store.add_wait(repo, str(w.get("what") or ""), str(w.get("check_at") or ""), str(w.get("mechanism") or "wakeup"), branch=branch)
+            else:
+                continue
+            counts["waits"] += 1
     return counts
 
 
@@ -202,7 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--scope", default="")
     p_init.add_argument("--tasks", default="", help="Pipe-separated tasks: 't1|t2|t3'.")
 
-    p_batch = sub.add_parser("batch", help="Log multiple ledger entries in 1 call from JSON arg or stdin.")
+    p_batch = sub.add_parser("batch", help="Log multiple ledger entries atomically in 1 call from JSON arg or stdin.")
     p_batch.add_argument("--json", dest="json_str", default="", help="JSON batch payload (or pipe via stdin).")
 
     p_task = sub.add_parser("task", help="Add or update a task.")
@@ -216,7 +265,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ts.add_argument("status", choices=["pending", "in_progress", "done", "blocked"])
     p_ts.add_argument("--note", default="")
 
-    p_ins = sub.add_parser("inspire", aliases=["prior-art"], help="Log an existing codebase pattern or external inspiration.")
+    p_ins = sub.add_parser("inspire", help="Log an existing codebase pattern or external inspiration.")
     p_ins.add_argument("--kind", choices=["internal", "external"], required=True)
     p_ins.add_argument("--source", required=True)
     p_ins.add_argument("--takeaway", required=True)
@@ -272,6 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rc = sub.add_parser("recall", help="Hybrid FTS5 + local vector recall of past rejections, open loops, and inspirations.")
     p_rc.add_argument("query")
     p_rc.add_argument("--limit", type=int, default=5)
+    p_rc.add_argument("--global", dest="include_global", action="store_true", help="Also search feedback/inspirations from other repos.")
     p_rc.add_argument("--json", action="store_true")
 
     p_status = sub.add_parser("status", help="Show current session state.")
@@ -300,8 +350,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Initialized session #{sid} ({len(tasks)} tasks, branch={branch or 'none'}) in {store.db_path}")
         elif args.cmd == "batch":
             raw = args.json_str.strip() if args.json_str else sys.stdin.read().strip()
-            payload = json.loads(raw)
-            counts = apply_batch(store, repo, payload, branch=branch)
+            if not raw:
+                print("Error: empty batch JSON payload.", file=sys.stderr)
+                return 1
+            try:
+                payload = json.loads(raw)
+                counts = apply_batch(store, repo, payload, branch=branch)
+            except (json.JSONDecodeError, ValueError) as exc:
+                print(f"Error: invalid batch JSON ({exc}).", file=sys.stderr)
+                return 1
             print(f"Batch applied: {json.dumps(counts)}")
         elif args.cmd == "task":
             if args.task_cmd == "add":
@@ -313,7 +370,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             elif args.task_cmd == "status":
                 ref = store.update_task(repo, args.ref, args.status, args.note, branch=branch)
                 print(f"Updated {ref} -> {args.status}")
-        elif args.cmd in ("inspire", "prior-art"):
+        elif args.cmd == "inspire":
             store.add_inspire(repo, args.kind, args.source, args.takeaway, branch=branch)
             print(f"Logged {args.kind} inspiration: {args.source}")
         elif args.cmd == "step":
@@ -349,7 +406,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             store.add_feedback(repo, args.verdict, args.note, branch=branch)
             print(f"Saved human feedback [{args.verdict}]: {args.note}")
         elif args.cmd == "recall":
-            hits = store.recall(repo, args.query, limit=args.limit)
+            hits = store.recall(repo, args.query, limit=args.limit, include_global=args.include_global)
             if args.json:
                 print(json.dumps(hits, indent=2, ensure_ascii=False))
             elif not hits:
@@ -369,20 +426,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             telem = store.telemetry(repo)
             proj_hooks = root / ".claude" / "settings.local.json"
             user_hooks = Path.home() / ".claude" / "settings.json"
+            excl = resolve_git_exclude_path(root)
             def check_hooks(p: Path) -> List[str]:
                 if not p.exists():
                     return []
                 try:
                     h = json.loads(p.read_text(encoding="utf-8")).get("hooks") or {}
-                    return [k for k, v in h.items() if "prompt_hook.py" in json.dumps(v) or "collect_standup.py" in json.dumps(v) or "check_bash_sleep.py" in json.dumps(v) or "stop_open_loop_check.py" in json.dumps(v)]
+                    return [k for k, v in h.items() if "agent-standups" in json.dumps(v) and any(s in json.dumps(v) for s in ("prompt_hook.py", "collect_standup.py", "check_bash_sleep.py", "stop_open_loop_check.py"))]
                 except Exception:
                     return []
             report = {
                 "repo_root": repo,
+                "branch": branch or "none",
                 "db_path": telem["db_path"],
                 "db_exists": Path(telem["db_path"]).exists(),
                 "fts5_enabled": telem["fts5_enabled"],
-                "git_exclude_configured": (root / ".git" / "info" / "exclude").exists() and ".agent-standups/" in (root / ".git" / "info" / "exclude").read_text(errors="replace"),
+                "git_exclude_configured": bool(excl and excl.exists() and f"{LEDGER_DIRNAME}/" in excl.read_text(errors="replace")),
                 "project_hooks_active": check_hooks(proj_hooks),
                 "user_hooks_active": check_hooks(user_hooks),
                 "sessions_in_repo": telem["total_sessions"],

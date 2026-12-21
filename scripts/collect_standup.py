@@ -77,6 +77,11 @@ def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
     if since_iso:
         log_args.insert(1, f"--since={since_iso}")
     recent_commits = [c for c in (run_git(root, log_args) or "").splitlines() if c]
+    if not recent_commits:
+        if upstream and not upstream.startswith("-") and ahead > 0:
+            recent_commits = [c for c in (run_git(root, ["log", "-n", "8", "--pretty=format:%h %s (%cr)", f"{upstream}..HEAD"]) or "").splitlines() if c]
+        if not recent_commits:
+            recent_commits = [c for c in (run_git(root, ["log", "-n", "3", "--pretty=format:%h %s (%cr)"]) or "").splitlines() if c]
 
     return {
         "is_git_repo": True,
@@ -137,6 +142,7 @@ def build_bundle(root: Path, db_path: Optional[Path] = None, readonly: bool = Fa
             "goal": state["goal"],
             "scope": state["scope"],
             "session_started_at": state["session_started_at"],
+            "session_updated_at": state.get("session_updated_at"),
             "tasks_done": done_tasks,
             "tasks_remaining": pending_tasks,
             "steps": steps[-15:],

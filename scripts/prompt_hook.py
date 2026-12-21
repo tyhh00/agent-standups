@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Claude Code UserPromptSubmit hook for agent-standups v2.3.
-- Ultra-fast read-only SQLite access (<10ms, zero write locks under parallel subagents)
-- Tight activation threshold so trivial 1-step prompts get ZERO extra tokens
-- Compact `work` mode (~45 tokens) vs full `standup` mode
-- Unconditionally injects repo rejections and recent (7-day TTL) open loops so
-  context compaction never drops non-git state and stale loops never haunt forever.
+Claude Code UserPromptSubmit hook for agent-standups v2.5.
+Hardened:
+- Always resolves git toplevel via find_root(cwd) (no monorepo subdirectory split-brain)
+- Strictly single-repo recall (zero cross-repo leakage between unrelated projects)
+- Strict branch-isolated session lookup (zero branch bleed)
+- Single-line sanitization + length caps so SQLite notes can never bloat or inject prompts
+- True read-only SQLite access (<10ms, zero write locks, always exits 0).
 """
 
 import json
@@ -24,13 +25,19 @@ STANDUP_TRIGGER_RX = re.compile(
     re.I,
 )
 WORK_TRIGGER_RX = re.compile(
-    r"\b(fix|build|implement|refactor|redesign|create|deploy|migrate|integrate|debug|verify|component|endpoint|dashboard|empty state|modal|api|workflow|wave|branch|document)\b",
+    r"\b(fix|build|implement|refactor|redesign|create|deploy|migrate|integrate|debug|verify|add|update|ship|wire|component|endpoint|dashboard|empty state|modal|api|workflow|wave|branch)\b",
     re.I,
 )
-TRIVIAL_RX = re.compile(
-    r"^(what is|what does|what http|how do i|define |explain |translate |hi|hello|thanks|ok|yes|no|push it|commit it|run tests?|check status)\b",
+PURE_QUESTION_RX = re.compile(
+    r"^(what is|what does|what http|why does|why is|how do i|how does|define |explain |describe |tell me |can you explain |translate |hi|hello|thanks|ok|yes|no|push it|commit it|run tests?|check status)\b",
     re.I,
 )
+
+
+def clean_line(text: str, max_len: int = 160) -> str:
+    s = re.sub(r"[\r\n\t]+", " ", str(text or "")).strip()
+    s = re.sub(r"\s{2,}", " ", s)
+    return (s[: max_len - 1] + "…") if len(s) > max_len else s
 
 
 def current_branch(root: Path) -> str:
@@ -49,10 +56,9 @@ def should_activate(prompt: str) -> str:
         return ""
     if STANDUP_TRIGGER_RX.search(p):
         return "standup"
-    if len(p) < 90 and TRIVIAL_RX.search(p):
+    if len(p) < 200 and PURE_QUESTION_RX.search(p) and not re.search(r"\b(fix|build|implement|refactor|create|update|add|edit|change|write)\b", p, re.I):
         return ""
-    # Only activate work mode on genuinely multi-part / substantive tasks (skip quick 1-liners)
-    if WORK_TRIGGER_RX.search(p) and (len(p) >= 65 or "\n" in p):
+    if WORK_TRIGGER_RX.search(p) and (len(p) >= 28 or "\n" in p):
         return "work"
     return ""
 
@@ -72,7 +78,7 @@ def main() -> int:
         return 0
 
     cwd = payload.get("cwd")
-    root = find_root(cwd) if cwd else find_root()
+    root = find_root(cwd)
     repo = str(root)
     branch = current_branch(root)
 
@@ -82,11 +88,11 @@ def main() -> int:
         store = StandupStore(default_db_path(), readonly=True)
         try:
             ctx = store.active_context(repo, branch=branch)
-            hits = store.recall(repo, prompt, limit=2, kinds=["feedback", "inspire"])
+            hits = store.recall(repo, prompt, limit=2, kinds=["feedback", "inspire"], include_global=False)
             seen = set(ctx["repo_rejections"])
             for h in hits:
                 if h["title"] not in seen:
-                    extra_recall.append(f"- [{h['kind']}:{h['status']}] {h['title']}")
+                    extra_recall.append(f"- [{h['kind']}:{h['status']}] {clean_line(h['title'])}")
                     seen.add(h["title"])
         finally:
             store.close()
@@ -101,23 +107,22 @@ def main() -> int:
 
     if ctx["repo_rejections"]:
         parts.append("Past rejected rules (must follow):")
-        for rej in ctx["repo_rejections"]:
-            parts.append(f"- {rej}")
+        for rej in ctx["repo_rejections"][:4]:
+            parts.append(f"- {clean_line(rej)}")
 
     if extra_recall:
-        parts.extend(extra_recall)
+        parts.extend(extra_recall[:2])
 
-    # Work mode: only surface current-session open loops to stay compact; Standup mode: all 7-day open loops
     loops_to_show = ctx["open_loops"] if mode == "standup" else ctx["session_open_loops"]
     if loops_to_show:
         parts.append("Open loops from SQLite (do NOT drop):")
-        for lp in loops_to_show:
-            parts.append(f"- [{lp['ref']}] {lp['text']}")
+        for lp in loops_to_show[:6]:
+            parts.append(f"- [{lp['ref']}] {clean_line(lp['text'])}")
 
     if ctx["active_waits"]:
         parts.append("Active waits:")
-        for w in ctx["active_waits"]:
-            parts.append(f"- [{w['ref']}] {w['what']} ({w['check_at']})")
+        for w in ctx["active_waits"][:4]:
+            parts.append(f"- [{w['ref']}] {clean_line(w['what'])} ({clean_line(w['check_at'], 60)})")
 
     if mode == "work":
         init_hint = "do NOT pass `init`" if ctx["has_session"] else "include `\"init\":{...}`"
@@ -127,7 +132,8 @@ def main() -> int:
         )
     else:
         if ctx["has_session"] and ctx["tasks"]:
-            parts.append(f"Tracked tasks (session #{ctx['session_id']}): " + ", ".join(f"{t['ref']}:{t['status']}={t['title']}" for t in ctx["tasks"][:8]))
+            t_summary = ", ".join(f"{t['ref']}:{t['status']}={clean_line(t['title'], 50)}" for t in ctx["tasks"][:8])
+            parts.append(f"Tracked tasks (session #{ctx['session_id']}): {t_summary}")
         parts.extend([
             f"1. Save any UI screenshot to `.agent-standups/<name>.png` (`media`) and log remaining items via `python3 \"{ledger_py}\" batch --json '{{...}}'`.",
             f"2. Render Visual HTML (NEVER write STANDUP.md): `python3 \"{collect_py}\" | python3 \"{render_py}\" --state ... --summary ... --decision ...`.",

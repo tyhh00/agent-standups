@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "Standalone marketplace for agent-standups: local SQLite rejection/open-loop memory (0 API keys), Claude Code hooks, and interactive Visual HTML standups.",
-    "version": "2.4.0"
+    "version": "2.5.0"
   },
   "plugins": [
     {

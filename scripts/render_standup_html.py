@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from collect_standup import build_bundle  # noqa: E402
-from ledger import find_root  # noqa: E402
+from ledger import current_branch, ensure_git_exclude, find_root  # noqa: E402
 from store import StandupStore, default_db_path  # noqa: E402
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -261,6 +261,7 @@ def render_html(bundle: Dict[str, Any], root: Path, state: str, summary: str, de
     decision_text = decision or ("Approve to ship, or leave a note on what needs fixing." if (gaps or open_loops or flags.get("has_unpushed_commits")) else "Ready when you are.")
     ledger_script = str((SCRIPT_DIR / "ledger.py").resolve())
     ledger_script_js = json.dumps(ledger_script).replace("</", "<\\/")
+    repo_root_js = json.dumps(str(root.resolve())).replace("</", "<\\/")
 
     return f"""<!doctype html>
 <html lang="en">
@@ -359,7 +360,7 @@ def render_html(bundle: Dict[str, Any], root: Path, state: str, summary: str, de
     <div class="nav-right">
       <button class="tab-link active" onclick="showTab('current', this)">Current</button>
       <button class="tab-link" onclick="showTab('history', this)">History ({len(history)})</button>
-      <button class="tab-link" onclick="toggleTheme()">Dark</button>
+      <button class="tab-link" id="theme-btn" onclick="toggleTheme(this)">Dark</button>
     </div>
   </nav>
 
@@ -407,21 +408,28 @@ function showTab(name, btn) {{
   document.getElementById('tab-' + name).classList.add('active');
   btn.classList.add('active');
 }}
-function toggleTheme() {{
+function toggleTheme(btn) {{
   const r = document.documentElement;
-  r.setAttribute('data-theme', r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  const next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  r.setAttribute('data-theme', next);
+  if (btn) btn.textContent = next === 'dark' ? 'Light' : 'Dark';
 }}
 function openZoom(src) {{
   document.getElementById('zoom-img').src = src;
   document.getElementById('zoom').style.display = 'flex';
 }}
+document.addEventListener('keydown', e => {{
+  if (e.key === 'Escape') document.getElementById('zoom').style.display = 'none';
+}});
 function copyFeedback(verdict) {{
   const rawNote = document.getElementById('fb-note').value.replace(/[\r\n]+/g, ' ').trim();
   const note = rawNote || (verdict === 'approved' ? 'Approved' : 'Needs fixes before shipping');
-  const safe = note.replace(/'/g, "'\\''");
+  const safe = note.replace(/'/g, "'\\\\''");
   const ledgerPath = {ledger_script_js};
-  const safePath = ledgerPath.replace(/'/g, "'\\''");
-  const cmd = "python3 '" + safePath + "' feedback --verdict " + verdict + " --note '" + safe + "'";
+  const safePath = ledgerPath.replace(/'/g, "'\\\\''");
+  const repoRoot = {repo_root_js};
+  const safeRoot = repoRoot.replace(/'/g, "'\\\\''");
+  const cmd = "python3 '" + safePath + "' --root '" + safeRoot + "' feedback --verdict " + verdict + " --note '" + safe + "'";
   const box = document.getElementById('fb-cmd-box');
   box.style.display = 'block';
   box.textContent = '';
@@ -465,13 +473,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     html_out = render_html(bundle, root, state, args.summary, args.decision)
 
     out_path = Path(args.output).resolve() if args.output else (root / ".agent-standups" / "standup.html")
+    if not args.output:
+        ensure_git_exclude(root)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html_out, encoding="utf-8")
 
     try:
+        branch = current_branch(root)
         store = StandupStore(dbp)
         try:
-            store.record_standup_meta(str(root), state, args.summary, args.decision, str(out_path))
+            store.record_standup_meta(str(root), state, args.summary, args.decision, str(out_path), branch=branch)
         finally:
             store.close()
     except Exception:
