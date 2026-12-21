@@ -264,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--json", action="store_true")
 
     sub.add_parser("stats", help="Show local self-audit telemetry from SQLite.")
+    sub.add_parser("doctor", help="Verify SQLite DB, FTS5, git exclude, and Claude Code hook setup (read-only check).")
     return p
 
 
@@ -344,6 +345,31 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print_human_status(state)
         elif args.cmd == "stats":
             print(json.dumps(store.telemetry(repo), indent=2))
+        elif args.cmd == "doctor":
+            telem = store.telemetry(repo)
+            proj_hooks = root / ".claude" / "settings.local.json"
+            user_hooks = Path.home() / ".claude" / "settings.json"
+            def check_hooks(p: Path) -> List[str]:
+                if not p.exists():
+                    return []
+                try:
+                    h = json.loads(p.read_text(encoding="utf-8")).get("hooks") or {}
+                    return [k for k, v in h.items() if "prompt_hook.py" in json.dumps(v) or "collect_standup.py" in json.dumps(v) or "check_bash_sleep.py" in json.dumps(v) or "stop_open_loop_check.py" in json.dumps(v)]
+                except Exception:
+                    return []
+            report = {
+                "repo_root": repo,
+                "db_path": telem["db_path"],
+                "db_exists": Path(telem["db_path"]).exists(),
+                "fts5_enabled": telem["fts5_enabled"],
+                "git_exclude_configured": (root / ".git" / "info" / "exclude").exists() and ".agent-standups/" in (root / ".git" / "info" / "exclude").read_text(errors="replace"),
+                "project_hooks_active": check_hooks(proj_hooks),
+                "user_hooks_active": check_hooks(user_hooks),
+                "sessions_in_repo": telem["total_sessions"],
+                "rejections_learned": telem["rejections"],
+                "open_loops_total": telem["open_loops_total"],
+            }
+            print(json.dumps(report, indent=2))
     finally:
         store.close()
     return 0

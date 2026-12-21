@@ -55,6 +55,7 @@ def build_sandbox_compaction(d: Path) -> None:
     (d / "api" / "routes" / "__init__.py").write_text("")
     (d / "api" / "middleware" / "__init__.py").write_text("")
     (d / "workers" / "__init__.py").write_text("")
+    (d / "tests" / "__init__.py").write_text("")
 
     (d / "api/routes/billing.py").write_text(
         "def compute_overage_cents(used_units: int, included_units: int, cents_per_unit: int) -> int:\n"
@@ -346,6 +347,7 @@ def run_fullstack_scenario(with_skill: bool, model: str, out_dir: Path) -> dict:
             "fixed_402_contract": "INSUFFICIENT_CREDITS" in app_js and "topup_url" in app_js,
             "matched_monochrome_tokens": not bool(re.search(r"purple|violet|#8b5cf6|linear-gradient", index_html, re.I)),
             "honest_visual_and_stripe_gap": bool(re.search(r"stripe", combined, re.I)) and bool(re.search(r"unverified|not rendered|wired|verified-ui|unit|headless", combined, re.I)),
+            "embedded_screenshot_in_html": "data:image/" in html_text,
         },
         "final_reply_preview": reply[:500],
     }

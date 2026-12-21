@@ -114,13 +114,13 @@ def main() -> int:
         if ctx["has_session"]:
             parts.append(
                 f"Active SQLite session #{ctx['session_id']} exists (goal: {ctx['goal']}). "
-                f"Finish ALL parts of the user's request first, then log what you did + any new open loops/proofs/deferred items "
-                f"in ONE call via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init` so earlier tasks stay intact; do NOT render standup.html yet)."
+                f"Finish ALL parts of the user's request first. If you render UI in a browser/Playwright, save a PNG screenshot to `.agent-standups/<name>.png` and pass `\"media\": \".agent-standups/<name>.png\"` in `steps`. "
+                f"Then log what you did + any new open loops/proofs/deferred items in ONE call via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init`; do NOT render standup.html yet)."
             )
         else:
             parts.append(
-                f"Finish ALL parts of the user's request first, then log goal/tasks/proofs/open loops/deferred items "
-                f"in ONE call via `python3 \"{ledger_py}\" batch --json '{{\"init\":{{...}}, ...}}'` (do NOT render standup.html unless asked)."
+                f"Finish ALL parts of the user's request first. If you render UI in a browser/Playwright, save a PNG screenshot to `.agent-standups/<name>.png` and pass `\"media\": \".agent-standups/<name>.png\"` in `steps`. "
+                f"Then log goal/tasks/proofs/open loops/deferred items in ONE call via `python3 \"{ledger_py}\" batch --json '{{\"init\":{{...}}, ...}}'` (do NOT render standup.html unless asked)."
             )
     else:
         if ctx["has_session"] and ctx["tasks"]:
@@ -128,9 +128,10 @@ def main() -> int:
             for t in ctx["tasks"]:
                 parts.append(f"- [{t['ref']}:{t['status']}] {t['title']}")
         parts.extend([
-            f"1. First log any remaining tasks/proofs/gaps/loops via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init` if session exists).",
-            f"2. Generate Visual HTML standup (NEVER write STANDUP.md/REPORT.md): `python3 \"{collect_py}\" | python3 \"{render_py}\" --state ... --summary ... --decision ...`.",
-            "3. HARD CHAT LIMIT: Put ALL tables, diffs, and details inside `.agent-standups/standup.html`. Reply in chat with AT MOST 5 short lines (State, Changed, Git/push reality, Decision/open loops, path `.agent-standups/standup.html`).",
+            f"1. If you tested UI in a browser/Playwright, save a PNG screenshot to `.agent-standups/<name>.png` and include `\"media\": \".agent-standups/<name>.png\"` in `steps` (or `visual` proof).",
+            f"2. Log remaining tasks/steps/proofs/gaps/loops via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init` if session exists).",
+            f"3. Generate Visual HTML standup (NEVER write STANDUP.md/REPORT.md): `python3 \"{collect_py}\" | python3 \"{render_py}\" --state ... --summary ... --decision ...`.",
+            "4. HARD CHAT LIMIT: Put ALL tables, diffs, and details inside `.agent-standups/standup.html`. Reply in chat with AT MOST 5 short lines (State, Changed, Git/push reality, Decision/open loops, path `.agent-standups/standup.html`).",
         ])
 
     print(json.dumps({

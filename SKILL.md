@@ -4,7 +4,7 @@ description: Local SQLite memory of past standup rejections/open loops, pre-flig
 license: MIT
 metadata:
   author: tyhh00
-  version: "2.1.0"
+  version: "2.2.0"
   repository: https://github.com/tyhh00/agent-standups
 ---
 
@@ -36,7 +36,7 @@ python3 "$SKILL_DIR/scripts/ledger.py" init \
 - **Anti-sidetrack:** Never edit out-of-scope files unasked. Park unrelated bugs/cleanups in `deferred`.
 - **Timely waits:** Never run blocking `sleep > 5` shell loops for deploys/CI/builds—use native wakeup/monitor tools and record the wait.
 - **Built ≠ Wired ≠ Verified-UI:** If you only compiled or ran `curl`/unit tests, mark proof level `built` or `wired`—never claim `verified-ui` unless you watched it render.
-- **Save what you see as you go:** Capture screenshots/traces at the moment they happen, and log everything in one batch call:
+- **Save what you see as you go:** Whenever you render UI in Chrome/Playwright, save a PNG screenshot into `.agent-standups/<name>.png` and pass `"media": ".agent-standups/<name>.png"` in `steps` (the renderer also auto-embeds any `.png`/`.jpg`/`.webp` inside `.agent-standups/`), and log everything in one batch call:
 ```bash
 python3 "$SKILL_DIR/scripts/ledger.py" batch --json '{
   "inspire": [{"kind":"internal","source":"src/tokens.css","takeaway":"Monochrome dark tokens only"}],

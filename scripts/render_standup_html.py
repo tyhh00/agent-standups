@@ -203,9 +203,29 @@ def render_html(bundle: Dict[str, Any], root: Path, state: str, summary: str, de
             f'</article>'
         )
 
-    # Also render any standalone visual proofs that aren't already embedded via step.media
+    # Also render any standalone visual proofs not already embedded via step.media
     step_medias = {s.get("media") for s in steps if s.get("media")}
     extra_visuals = [vp for vp in visual_proofs if vp.get("ref") not in step_medias]
+
+    # Auto-discover any PNG/JPG/WebP saved directly into .agent-standups/ during this session
+    # so screenshots captured by the agent are never silently omitted from the visual standup
+    embedded_paths = set()
+    for ref in list(step_medias) + [vp.get("ref", "") for vp in extra_visuals]:
+        if ref and not ref.startswith(("http://", "https://", "data:")):
+            rp = Path(ref) if Path(ref).is_absolute() else (root / ref)
+            embedded_paths.add(rp.resolve())
+    local_dir = root / ".agent-standups"
+    if local_dir.is_dir():
+        for img_p in sorted(local_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)[:6]:
+            if img_p.is_file() and img_p.suffix.lower() in IMAGE_EXTS and img_p.resolve() not in embedded_paths:
+                extra_visuals.append({
+                    "ref": str(img_p),
+                    "result": "pass",
+                    "level": "verified-ui",
+                    "note": f"Captured screenshot ({img_p.name})",
+                })
+                embedded_paths.add(img_p.resolve())
+
     for vp in extra_visuals:
         res = (vp.get("result") or "info").lower()
         st_cls = "ok" if res == "pass" else ("bad" if res == "fail" else "")
