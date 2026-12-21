@@ -108,7 +108,17 @@ def print_human_status(state: Dict[str, Any]) -> None:
             print(f"  - {d['text']} ({d['reason']})")
 
 
-def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any]) -> Dict[str, int]:
+def current_branch(root: Path) -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(root), stderr=subprocess.DEVNULL, text=True,
+        ).strip()
+    except Exception:
+        return ""
+
+
+def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any], branch: str = "") -> Dict[str, int]:
     """Apply a structured batch of events in one single CLI invocation."""
     counts = {"init": 0, "tasks": 0, "inspire": 0, "steps": 0, "proofs": 0, "gaps": 0, "loops": 0, "deferred": 0, "waits": 0}
     if payload.get("init"):
@@ -116,16 +126,16 @@ def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any]) -> Dict
         tasks = ini.get("tasks") or []
         if isinstance(tasks, str):
             tasks = [x.strip() for x in tasks.split("|") if x.strip()]
-        store.start_session(repo, ini.get("goal", "Session"), ini.get("scope", ""), tasks)
+        store.start_session(repo, ini.get("goal", "Session"), ini.get("scope", ""), tasks, branch=branch)
         counts["init"] += 1
     for t in payload.get("tasks_done") or []:
         if isinstance(t, str):
-            store.update_task(repo, t, "done")
+            store.update_task(repo, t, "done", branch=branch)
         else:
-            store.update_task(repo, t.get("ref") or t.get("title", ""), t.get("status", "done"), t.get("note", ""))
+            store.update_task(repo, t.get("ref") or t.get("title", ""), t.get("status", "done"), t.get("note", ""), branch=branch)
         counts["tasks"] += 1
     for ins in payload.get("inspire") or []:
-        store.add_inspire(repo, ins.get("kind", "internal"), ins.get("source", ""), ins.get("takeaway", ""))
+        store.add_inspire(repo, ins.get("kind", "internal"), ins.get("source", ""), ins.get("takeaway", ""), branch=branch)
         counts["inspire"] += 1
     for st in payload.get("steps") or []:
         store.upsert_step(
@@ -138,6 +148,7 @@ def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any]) -> Dict
             choice=st.get("choice", ""),
             wait_ms=st.get("wait_ms"),
             status=st.get("status", "pass"),
+            branch=branch,
         )
         counts["steps"] += 1
     for pr in payload.get("proofs") or []:
@@ -148,33 +159,34 @@ def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any]) -> Dict
             result=pr.get("result", "pass"),
             level=pr.get("level", ""),
             note=pr.get("note", ""),
+            branch=branch,
         )
         counts["proofs"] += 1
     for g in payload.get("gaps") or []:
         if isinstance(g, str):
-            store.add_gap(repo, "untested", g)
+            store.add_gap(repo, "untested", g, branch=branch)
         else:
-            store.add_gap(repo, g.get("kind", "untested"), g.get("text", ""))
+            store.add_gap(repo, g.get("kind", "untested"), g.get("text", ""), branch=branch)
         counts["gaps"] += 1
     for lp in payload.get("loops") or []:
         if isinstance(lp, str):
-            store.add_loop(repo, lp)
+            store.add_loop(repo, lp, branch=branch)
         elif lp.get("close"):
             store.close_loop(repo, lp["close"], lp.get("note", ""))
         else:
-            store.add_loop(repo, lp.get("text", ""))
+            store.add_loop(repo, lp.get("text", ""), branch=branch)
         counts["loops"] += 1
     for d in payload.get("deferred") or []:
         if isinstance(d, str):
-            store.add_defer(repo, d)
+            store.add_defer(repo, d, branch=branch)
         else:
-            store.add_defer(repo, d.get("text", ""), d.get("reason", "Out of current scope"))
+            store.add_defer(repo, d.get("text", ""), d.get("reason", "Out of current scope"), branch=branch)
         counts["deferred"] += 1
     for w in payload.get("waits") or []:
         if w.get("close"):
             store.close_wait(repo, w["close"], w.get("note", ""))
         else:
-            store.add_wait(repo, w.get("what", ""), w.get("check_at", ""), w.get("mechanism", "wakeup"))
+            store.add_wait(repo, w.get("what", ""), w.get("check_at", ""), w.get("mechanism", "wakeup"), branch=branch)
         counts["waits"] += 1
     return counts
 
@@ -236,6 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_lc = lsub.add_parser("close")
     p_lc.add_argument("ref")
     p_lc.add_argument("--note", default="")
+    p_lcl = lsub.add_parser("clear", help="Close all open loops/waits (or only those older than --days N).")
+    p_lcl.add_argument("--days", type=int, default=0)
 
     p_df = sub.add_parser("defer", help="Park an out-of-scope tangent.")
     p_df.add_argument("text")
@@ -273,60 +287,66 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     root = find_root(args.root)
     repo = str(root)
-    ensure_git_exclude(root)
+    branch = current_branch(root)
+    is_readonly = args.cmd in ("status", "stats", "doctor", "recall")
+    if not is_readonly:
+        ensure_git_exclude(root)
 
-    store = StandupStore(default_db_path(args.db))
+    store = StandupStore(default_db_path(args.db), readonly=is_readonly)
     try:
         if args.cmd == "init":
             tasks = [t.strip() for t in args.tasks.split("|") if t.strip()] if args.tasks else []
-            sid = store.start_session(repo, args.goal, args.scope, tasks)
-            print(f"Initialized session #{sid} ({len(tasks)} tasks) in {store.db_path}")
+            sid = store.start_session(repo, args.goal, args.scope, tasks, branch=branch)
+            print(f"Initialized session #{sid} ({len(tasks)} tasks, branch={branch or 'none'}) in {store.db_path}")
         elif args.cmd == "batch":
             raw = args.json_str.strip() if args.json_str else sys.stdin.read().strip()
             payload = json.loads(raw)
-            counts = apply_batch(store, repo, payload)
+            counts = apply_batch(store, repo, payload, branch=branch)
             print(f"Batch applied: {json.dumps(counts)}")
         elif args.cmd == "task":
             if args.task_cmd == "add":
-                ref = store.add_task(repo, args.title)
+                ref = store.add_task(repo, args.title, branch=branch)
                 print(f"Added {ref}: {args.title}")
             elif args.task_cmd == "done":
-                ref = store.update_task(repo, args.ref, "done", args.note)
+                ref = store.update_task(repo, args.ref, "done", args.note, branch=branch)
                 print(f"Marked done: {ref}")
             elif args.task_cmd == "status":
-                ref = store.update_task(repo, args.ref, args.status, args.note)
+                ref = store.update_task(repo, args.ref, args.status, args.note, branch=branch)
                 print(f"Updated {ref} -> {args.status}")
         elif args.cmd in ("inspire", "prior-art"):
-            store.add_inspire(repo, args.kind, args.source, args.takeaway)
+            store.add_inspire(repo, args.kind, args.source, args.takeaway, branch=branch)
             print(f"Logged {args.kind} inspiration: {args.source}")
         elif args.cmd == "step":
-            ref = store.upsert_step(repo, args.title, args.did, args.saw, args.media, args.underneath, args.choice, args.wait_ms, args.status)
+            ref = store.upsert_step(repo, args.title, args.did, args.saw, args.media, args.underneath, args.choice, args.wait_ms, args.status, branch=branch)
             print(f"Logged step {ref} [{args.status}]: {args.title}")
         elif args.cmd == "proof":
-            store.add_proof(repo, args.kind, args.ref, args.result, args.level, args.note)
+            store.add_proof(repo, args.kind, args.ref, args.result, args.level, args.note, branch=branch)
             print(f"Logged {args.kind} proof ({args.result}): {args.ref}")
         elif args.cmd == "gap":
-            ref = store.add_gap(repo, args.kind, args.text)
+            ref = store.add_gap(repo, args.kind, args.text, branch=branch)
             print(f"Logged gap {ref} [{args.kind}]: {args.text}")
         elif args.cmd == "loop":
             if args.loop_cmd == "add":
-                ref = store.add_loop(repo, args.text)
+                ref = store.add_loop(repo, args.text, branch=branch)
                 print(f"Opened loop {ref}: {args.text}")
             elif args.loop_cmd == "close":
                 ref = store.close_loop(repo, args.ref, args.note)
                 print(f"Closed loop: {ref or 'not found'}")
+            elif args.loop_cmd == "clear":
+                n = store.clear_stale_loops(repo, older_than_days=args.days)
+                print(f"Cleared {n} open loop(s)/wait(s).")
         elif args.cmd == "defer":
-            store.add_defer(repo, args.text, args.reason)
+            store.add_defer(repo, args.text, args.reason, branch=branch)
             print(f"Deferred tangent: {args.text}")
         elif args.cmd == "wait":
             if args.wait_cmd == "add":
-                ref = store.add_wait(repo, args.what, args.check_at, args.mechanism)
+                ref = store.add_wait(repo, args.what, args.check_at, args.mechanism, branch=branch)
                 print(f"Logged wait {ref} [{args.mechanism}]: {args.what}")
             elif args.wait_cmd == "close":
                 ref = store.close_wait(repo, args.ref, args.note)
                 print(f"Closed wait: {ref or 'not found'}")
         elif args.cmd == "feedback":
-            store.add_feedback(repo, args.verdict, args.note)
+            store.add_feedback(repo, args.verdict, args.note, branch=branch)
             print(f"Saved human feedback [{args.verdict}]: {args.note}")
         elif args.cmd == "recall":
             hits = store.recall(repo, args.query, limit=args.limit)
@@ -338,7 +358,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for h in hits:
                     print(f"[{h['kind']}:{h['status']} score={h['score']}] {h['title']} {('(' + h['source'] + ')') if h['source'] else ''}")
         elif args.cmd == "status":
-            state = store.materialize_state(repo)
+            state = store.materialize_state(repo, branch=branch)
             if args.json:
                 print(json.dumps(state, indent=2, ensure_ascii=False))
             else:

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Claude Code Stop hook helper for agent-standups.
-Checks .agent-standups/ledger.jsonl before the assistant ends a turn.
-If open tasks, open loops, active waits, or failing proofs exist, emits a concise
-reminder (never loops infinitely: exits silently when stop_hook_active is true).
+Claude Code Stop hook helper for agent-standups v2.3.
+Hardened:
+- Read-only SQLite open (zero write locks, <10ms)
+- Skips subagents (agent_id / subagent transcript path) so workers are never spammed with parent tasks
+- Respects stop_hook_active to guarantee zero infinite loops
+- Always exits 0 (fail-open).
 """
 
 import json
@@ -23,15 +25,26 @@ def main() -> int:
         try:
             payload = json.loads(raw)
         except Exception:
-            payload = {}
+            return 0
 
     # Prevent infinite stop-hook recursion
     if payload.get("stop_hook_active"):
         return 0
 
-    cwd = payload.get("cwd")
-    root = find_root(cwd) if cwd else find_root()
-    bundle = build_bundle(root)
+    # Never spam subagents with the parent session's open tasks
+    if payload.get("agent_id") or payload.get("agent_type"):
+        return 0
+    tpath = str(payload.get("transcript_path") or "")
+    if "/subagents/" in tpath or "\\subagents\\" in tpath:
+        return 0
+
+    try:
+        cwd = payload.get("cwd")
+        root = find_root(cwd) if cwd else find_root()
+        bundle = build_bundle(root, readonly=True)
+    except Exception:
+        return 0
+
     flags = bundle["flags"]
     ledger = bundle["ledger"]
 
@@ -58,7 +71,7 @@ def main() -> int:
         json.dumps({
             "systemMessage": (
                 f"[agent-standups] Open ledger state before handoff: {summary}. "
-                "Ensure your final standup surfaces these explicitly (or close them via ledger.py)."
+                "Surface these explicitly or close them via ledger.py."
             )
         })
     )

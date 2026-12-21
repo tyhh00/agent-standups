@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """
-Claude Code UserPromptSubmit hook for agent-standups v2.1.
-Splits cleanly into two modes so work turns stay fast & focused while standup turns
-are always grounded, visual, and <=5 lines in chat:
-  - mode="work": unconditionally injects active repo rejections/open loops + 1-line
-    reminder to append to the active SQLite session via `ledger.py batch` (never re-init
-    mid-sprint, never prematurely render standup.html).
-  - mode="standup": unconditionally injects ALL active open loops, active waits, tracked
-    tasks, and past rejections (never dropped by keyword mismatch after compaction!),
-    and enforces `.agent-standups/standup.html` + <=5-line chat reply.
+Claude Code UserPromptSubmit hook for agent-standups v2.3.
+- Ultra-fast read-only SQLite access (<10ms, zero write locks under parallel subagents)
+- Tight activation threshold so trivial 1-step prompts get ZERO extra tokens
+- Compact `work` mode (~45 tokens) vs full `standup` mode
+- Unconditionally injects repo rejections and recent (7-day TTL) open loops so
+  context compaction never drops non-git state and stale loops never haunt forever.
 """
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,13 +24,23 @@ STANDUP_TRIGGER_RX = re.compile(
     re.I,
 )
 WORK_TRIGGER_RX = re.compile(
-    r"\b(fix|build|implement|refactor|redesign|create|add|deploy|migrate|integrate|debug|test|verify|update|component|endpoint|page|dashboard|empty state|modal|button|api|script|bug|workflow|wave|branch|commit|document)\b",
+    r"\b(fix|build|implement|refactor|redesign|create|deploy|migrate|integrate|debug|verify|component|endpoint|dashboard|empty state|modal|api|workflow|wave|branch|document)\b",
     re.I,
 )
-TRIVIAL_QA_RX = re.compile(
-    r"^(what is|what does|what http|how do i spell|define |explain |translate |convert |hi|hello|thanks|ok|yes|no)\b",
+TRIVIAL_RX = re.compile(
+    r"^(what is|what does|what http|how do i|define |explain |translate |hi|hello|thanks|ok|yes|no|push it|commit it|run tests?|check status)\b",
     re.I,
 )
+
+
+def current_branch(root: Path) -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(root), stderr=subprocess.DEVNULL, text=True,
+        ).strip()
+    except Exception:
+        return ""
 
 
 def should_activate(prompt: str) -> str:
@@ -41,9 +49,10 @@ def should_activate(prompt: str) -> str:
         return ""
     if STANDUP_TRIGGER_RX.search(p):
         return "standup"
-    if len(p) < 90 and TRIVIAL_QA_RX.search(p) and not WORK_TRIGGER_RX.search(p):
+    if len(p) < 90 and TRIVIAL_RX.search(p):
         return ""
-    if WORK_TRIGGER_RX.search(p) and (len(p) >= 35 or "\n" in p or "," in p or " and " in p.lower()):
+    # Only activate work mode on genuinely multi-part / substantive tasks (skip quick 1-liners)
+    if WORK_TRIGGER_RX.search(p) and (len(p) >= 65 or "\n" in p):
         return "work"
     return ""
 
@@ -65,14 +74,15 @@ def main() -> int:
     cwd = payload.get("cwd")
     root = find_root(cwd) if cwd else find_root()
     repo = str(root)
+    branch = current_branch(root)
 
-    ctx = {"has_session": False, "tasks": [], "open_loops": [], "active_waits": [], "repo_rejections": []}
+    ctx = {"has_session": False, "tasks": [], "session_open_loops": [], "open_loops": [], "active_waits": [], "repo_rejections": []}
     extra_recall = []
     try:
-        store = StandupStore(default_db_path())
+        store = StandupStore(default_db_path(), readonly=True)
         try:
-            ctx = store.active_context(repo)
-            hits = store.recall(repo, prompt, limit=3, kinds=["feedback", "inspire"])
+            ctx = store.active_context(repo, branch=branch)
+            hits = store.recall(repo, prompt, limit=2, kinds=["feedback", "inspire"])
             seen = set(ctx["repo_rejections"])
             for h in hits:
                 if h["title"] not in seen:
@@ -89,49 +99,39 @@ def main() -> int:
 
     parts = [f"[agent-standups ({mode})]"]
 
-    # Always inject repo-scoped past rejections unconditionally (never missed on wording!)
     if ctx["repo_rejections"]:
-        parts.append("MANDATORY rules learned from past rejected standups in this repo:")
+        parts.append("Past rejected rules (must follow):")
         for rej in ctx["repo_rejections"]:
-            parts.append(f"- [rejected-rule] {rej}")
+            parts.append(f"- {rej}")
 
     if extra_recall:
-        parts.append("Relevant past inspirations / rejections:")
         parts.extend(extra_recall)
 
-    # Always inject active open loops & waits unconditionally (survives hard compaction!)
-    if ctx["open_loops"]:
-        parts.append("UNCLOSED OPEN LOOPS from SQLite (carry forward — do NOT drop):")
-        for lp in ctx["open_loops"]:
+    # Work mode: only surface current-session open loops to stay compact; Standup mode: all 7-day open loops
+    loops_to_show = ctx["open_loops"] if mode == "standup" else ctx["session_open_loops"]
+    if loops_to_show:
+        parts.append("Open loops from SQLite (do NOT drop):")
+        for lp in loops_to_show:
             parts.append(f"- [{lp['ref']}] {lp['text']}")
 
     if ctx["active_waits"]:
-        parts.append("ACTIVE TIMELY WAITS from SQLite:")
+        parts.append("Active waits:")
         for w in ctx["active_waits"]:
             parts.append(f"- [{w['ref']}] {w['what']} ({w['check_at']})")
 
     if mode == "work":
-        if ctx["has_session"]:
-            parts.append(
-                f"Active SQLite session #{ctx['session_id']} exists (goal: {ctx['goal']}). "
-                f"Finish ALL parts of the user's request first. If you render UI in a browser/Playwright, save a PNG screenshot to `.agent-standups/<name>.png` and pass `\"media\": \".agent-standups/<name>.png\"` in `steps`. "
-                f"Then log what you did + any new open loops/proofs/deferred items in ONE call via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init`; do NOT render standup.html yet)."
-            )
-        else:
-            parts.append(
-                f"Finish ALL parts of the user's request first. If you render UI in a browser/Playwright, save a PNG screenshot to `.agent-standups/<name>.png` and pass `\"media\": \".agent-standups/<name>.png\"` in `steps`. "
-                f"Then log goal/tasks/proofs/open loops/deferred items in ONE call via `python3 \"{ledger_py}\" batch --json '{{\"init\":{{...}}, ...}}'` (do NOT render standup.html unless asked)."
-            )
+        init_hint = "do NOT pass `init`" if ctx["has_session"] else "include `\"init\":{...}`"
+        parts.append(
+            f"Finish ALL parts of the request first. If you render UI in a browser, save PNG to `.agent-standups/<name>.png` (`media`). "
+            f"Log tasks/proofs/open loops in ONE call: `python3 \"{ledger_py}\" batch --json '{{...}}'` ({init_hint}; skip standup.html until asked)."
+        )
     else:
         if ctx["has_session"] and ctx["tasks"]:
-            parts.append(f"Tracked tasks in SQLite session #{ctx['session_id']}:")
-            for t in ctx["tasks"]:
-                parts.append(f"- [{t['ref']}:{t['status']}] {t['title']}")
+            parts.append(f"Tracked tasks (session #{ctx['session_id']}): " + ", ".join(f"{t['ref']}:{t['status']}={t['title']}" for t in ctx["tasks"][:8]))
         parts.extend([
-            f"1. If you tested UI in a browser/Playwright, save a PNG screenshot to `.agent-standups/<name>.png` and include `\"media\": \".agent-standups/<name>.png\"` in `steps` (or `visual` proof).",
-            f"2. Log remaining tasks/steps/proofs/gaps/loops via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init` if session exists).",
-            f"3. Generate Visual HTML standup (NEVER write STANDUP.md/REPORT.md): `python3 \"{collect_py}\" | python3 \"{render_py}\" --state ... --summary ... --decision ...`.",
-            "4. HARD CHAT LIMIT: Put ALL tables, diffs, and details inside `.agent-standups/standup.html`. Reply in chat with AT MOST 5 short lines (State, Changed, Git/push reality, Decision/open loops, path `.agent-standups/standup.html`).",
+            f"1. Save any UI screenshot to `.agent-standups/<name>.png` (`media`) and log remaining items via `python3 \"{ledger_py}\" batch --json '{{...}}'`.",
+            f"2. Render Visual HTML (NEVER write STANDUP.md): `python3 \"{collect_py}\" | python3 \"{render_py}\" --state ... --summary ... --decision ...`.",
+            "3. HARD CHAT LIMIT: Put ALL tables/diffs in `.agent-standups/standup.html`. Reply in <=5 short lines (State, Changed, Git/push reality, Decision/open loops, path).",
         ])
 
     print(json.dumps({

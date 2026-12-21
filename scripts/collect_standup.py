@@ -90,14 +90,17 @@ def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
     }
 
 
-def build_bundle(root: Path, db_path: Optional[Path] = None) -> Dict[str, Any]:
-    store = StandupStore(db_path or default_db_path())
+def build_bundle(root: Path, db_path: Optional[Path] = None, readonly: bool = False) -> Dict[str, Any]:
+    git = collect_git_state(root, None)
+    branch = git.get("branch", "") if git.get("is_git_repo") else ""
+    store = StandupStore(db_path or default_db_path(), readonly=readonly)
     try:
-        state = store.materialize_state(str(root))
+        state = store.materialize_state(str(root), branch=branch)
     finally:
         store.close()
 
-    git = collect_git_state(root, state.get("session_started_at"))
+    if state.get("session_started_at"):
+        git = collect_git_state(root, state.get("session_started_at"))
     tasks = state["tasks"]
     pending_tasks = [t for t in tasks if t["status"] != "done"]
     done_tasks = [t for t in tasks if t["status"] == "done"]

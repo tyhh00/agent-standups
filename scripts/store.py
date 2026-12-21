@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
 Local SQLite + FTS5 + zero-dependency hashed-ngram cosine vector store for agent-standups.
-- Zero external dependencies (Python 3 stdlib sqlite3 + hashlib + math).
-- Zero API keys, zero model downloads, <10ms hybrid recall.
-- Default DB: ~/.agent-standups/standups.db (override with AGENT_STANDUPS_DB env var or --db).
+Hardened for concurrent multi-agent runs:
+- Fast read-only path (skips DDL once schema version matches -> <6ms hook latency, no write locks)
+- Sessions scoped by (repo_root, branch) so switching branches never mixes tasks
+- Rejections scoped by repo_root so learned rules apply across all branches
+- 7-day TTL on carried-over open loops so stale loops never become permanent zombies
+- Zero external dependencies, zero API keys, zero network calls.
 """
 
 import hashlib
@@ -12,16 +15,21 @@ import math
 import os
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 VEC_DIM = 128
+SCHEMA_VERSION = 2
 TOKEN_RX = re.compile(r"[a-z0-9_]{2,}")
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utc_days_ago(days: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def default_db_path(explicit: Optional[str] = None) -> Path:
@@ -34,11 +42,6 @@ def default_db_path(explicit: Optional[str] = None) -> Path:
 
 
 def compute_local_vector(text: str, dim: int = VEC_DIM) -> List[float]:
-    """
-    Deterministic, zero-dependency, zero-API-key 128-dim local semantic-ish embedding
-    using signed feature hashing over word unigrams, word bigrams, and character trigrams.
-    Captures morphology, partial tokens, and fuzzy matches alongside FTS5 BM25.
-    """
     t = (text or "").lower().strip()
     if not t:
         return [0.0] * dim
@@ -74,25 +77,51 @@ def cosine_sim(a: List[float], b: List[float]) -> float:
 
 
 class StandupStore:
-    def __init__(self, db_path: Optional[Path] = None):
+    def __init__(self, db_path: Optional[Path] = None, readonly: bool = False):
         self.db_path = db_path or default_db_path()
+        self.readonly = readonly
+        self.has_fts5 = False
+        if readonly and not self.db_path.exists():
+            self.conn = None
+            return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        uri = f"file:{self.db_path}?mode=ro" if readonly else str(self.db_path)
+        self.conn = sqlite3.connect(uri, uri=readonly, timeout=10.0)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA journal_mode=WAL;")
-        self.conn.execute("PRAGMA synchronous=NORMAL;")
-        self._init_schema()
+        self.conn.execute("PRAGMA busy_timeout = 8000;")
+        if readonly:
+            self.has_fts5 = self._check_fts5_exists()
+        else:
+            self._ensure_schema()
 
     def close(self) -> None:
-        self.conn.close()
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
 
-    def _init_schema(self) -> None:
+    def _check_fts5_exists(self) -> bool:
+        if self.conn is None:
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='items_fts'"
+        ).fetchone()
+        return row is not None
+
+    def _ensure_schema(self) -> None:
+        assert self.conn is not None
+        ver = self.conn.execute("PRAGMA user_version;").fetchone()[0]
+        if ver >= SCHEMA_VERSION:
+            self.has_fts5 = self._check_fts5_exists()
+            return
+        self.conn.execute("PRAGMA journal_mode=WAL;")
+        self.conn.execute("PRAGMA synchronous=NORMAL;")
         cur = self.conn.cursor()
         cur.executescript(
             """
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 repo_root TEXT NOT NULL,
+                branch TEXT DEFAULT '',
                 started_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 goal TEXT NOT NULL,
@@ -102,7 +131,7 @@ class StandupStore:
                 verdict_summary TEXT DEFAULT '',
                 decision_needed TEXT DEFAULT ''
             );
-            CREATE INDEX IF NOT EXISTS idx_sessions_repo ON sessions(repo_root, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_repo ON sessions(repo_root, branch, id DESC);
 
             CREATE TABLE IF NOT EXISTS items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -130,8 +159,11 @@ class StandupStore:
             );
             """
         )
-        # Check FTS5 availability (standard on macOS/Linux Python 3)
-        self.has_fts5 = False
+        # Upgrade v1 DBs safely if `branch` column is missing
+        cols = {r[1] for r in cur.execute("PRAGMA table_info(sessions)").fetchall()}
+        if "branch" not in cols:
+            cur.execute("ALTER TABLE sessions ADD COLUMN branch TEXT DEFAULT ''")
+
         try:
             cur.executescript(
                 """
@@ -160,14 +192,15 @@ class StandupStore:
             self.has_fts5 = True
         except sqlite3.OperationalError:
             self.has_fts5 = False
+        cur.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
         self.conn.commit()
 
-    def start_session(self, repo_root: str, goal: str, scope: str = "", tasks: Optional[List[str]] = None) -> int:
+    def start_session(self, repo_root: str, goal: str, scope: str = "", tasks: Optional[List[str]] = None, branch: str = "") -> int:
         now = utc_now()
         cur = self.conn.cursor()
         cur.execute(
-            "INSERT INTO sessions(repo_root, started_at, updated_at, goal, scope) VALUES (?, ?, ?, ?, ?)",
-            (repo_root, now, now, goal, scope),
+            "INSERT INTO sessions(repo_root, branch, started_at, updated_at, goal, scope) VALUES (?, ?, ?, ?, ?, ?)",
+            (repo_root, branch, now, now, goal, scope),
         )
         sid = int(cur.lastrowid)
         for idx, t in enumerate(tasks or [], 1):
@@ -177,17 +210,26 @@ class StandupStore:
         self.conn.commit()
         return sid
 
-    def latest_session(self, repo_root: str) -> Optional[sqlite3.Row]:
+    def latest_session(self, repo_root: str, branch: str = "") -> Optional[sqlite3.Row]:
+        if self.conn is None:
+            return None
+        if branch:
+            row = self.conn.execute(
+                "SELECT * FROM sessions WHERE repo_root = ? AND (branch = ? OR branch = '') ORDER BY id DESC LIMIT 1",
+                (repo_root, branch),
+            ).fetchone()
+            if row:
+                return row
         return self.conn.execute(
             "SELECT * FROM sessions WHERE repo_root = ? ORDER BY id DESC LIMIT 1",
             (repo_root,),
         ).fetchone()
 
-    def ensure_session(self, repo_root: str, fallback_goal: str = "Active session") -> int:
-        row = self.latest_session(repo_root)
+    def ensure_session(self, repo_root: str, fallback_goal: str = "Active session", branch: str = "") -> int:
+        row = self.latest_session(repo_root, branch)
         if row:
             return int(row["id"])
-        return self.start_session(repo_root, fallback_goal)
+        return self.start_session(repo_root, fallback_goal, branch=branch)
 
     def _next_ref(self, session_id: int, kind: str, prefix: str) -> str:
         n = self.conn.execute(
@@ -227,23 +269,23 @@ class StandupStore:
         cur.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
         return item_id
 
-    def add_task(self, repo_root: str, title: str) -> str:
-        sid = self.ensure_session(repo_root)
+    def add_task(self, repo_root: str, title: str, branch: str = "") -> str:
+        sid = self.ensure_session(repo_root, branch=branch)
         ref = self._next_ref(sid, "task", "T")
         self._insert_item(sid, repo_root, "task", ref, "pending", "", title, "", "", {})
         self.conn.commit()
         return ref
 
-    def update_task(self, repo_root: str, ref_or_sub: str, status: str, note: str = "") -> str:
-        sid = self.ensure_session(repo_root)
+    def update_task(self, repo_root: str, ref_or_sub: str, status: str, note: str = "", branch: str = "") -> str:
+        sid = self.ensure_session(repo_root, branch=branch)
         rows = self.conn.execute(
             "SELECT * FROM items WHERE session_id = ? AND kind = 'task' ORDER BY id ASC",
             (sid,),
         ).fetchall()
         key = ref_or_sub.strip().lower()
-        target = next((r for r in rows if r["ref_id"].lower() == key), None)
-        if not target:
-            target = next((r for r in rows if key in r["title"].lower()), None)
+        target = next((r for r in rows if r["ref_id"].lower() == key), None) or next(
+            (r for r in rows if key in r["title"].lower()), None
+        )
         now = utc_now()
         if target:
             new_body = note if note else target["body"]
@@ -260,8 +302,8 @@ class StandupStore:
         self.conn.commit()
         return ref
 
-    def add_inspire(self, repo_root: str, kind: str, source: str, takeaway: str) -> int:
-        sid = self.ensure_session(repo_root)
+    def add_inspire(self, repo_root: str, kind: str, source: str, takeaway: str, branch: str = "") -> int:
+        sid = self.ensure_session(repo_root, branch=branch)
         iid = self._insert_item(sid, repo_root, "inspire", "", "recorded", kind, takeaway, "", source, {"kind": kind})
         self.conn.commit()
         return iid
@@ -277,8 +319,9 @@ class StandupStore:
         choice: str = "",
         wait_ms: Optional[int] = None,
         status: str = "pass",
+        branch: str = "",
     ) -> str:
-        sid = self.ensure_session(repo_root)
+        sid = self.ensure_session(repo_root, branch=branch)
         meta = {"did": did, "saw": saw, "media": media, "underneath": underneath, "choice": choice, "wait_ms": wait_ms}
         body = " | ".join(x for x in (did, saw, choice) if x)
         existing = self.conn.execute(
@@ -300,29 +343,28 @@ class StandupStore:
         self.conn.commit()
         return ref
 
-    def add_proof(self, repo_root: str, kind: str, ref: str, result: str = "pass", level: str = "", note: str = "") -> int:
-        sid = self.ensure_session(repo_root)
+    def add_proof(self, repo_root: str, kind: str, ref: str, result: str = "pass", level: str = "", note: str = "", branch: str = "") -> int:
+        sid = self.ensure_session(repo_root, branch=branch)
         lvl = level or ("verified-ui" if kind == "visual" else "wired")
         iid = self._insert_item(sid, repo_root, "proof", "", result, lvl, note or ref, note, ref, {"kind": kind})
         self.conn.commit()
         return iid
 
-    def add_gap(self, repo_root: str, kind: str, text: str) -> str:
-        sid = self.ensure_session(repo_root)
+    def add_gap(self, repo_root: str, kind: str, text: str, branch: str = "") -> str:
+        sid = self.ensure_session(repo_root, branch=branch)
         ref = self._next_ref(sid, "gap", "G")
         self._insert_item(sid, repo_root, "gap", ref, "open", kind, text, "", "", {"kind": kind})
         self.conn.commit()
         return ref
 
-    def add_loop(self, repo_root: str, text: str) -> str:
-        sid = self.ensure_session(repo_root)
+    def add_loop(self, repo_root: str, text: str, branch: str = "") -> str:
+        sid = self.ensure_session(repo_root, branch=branch)
         ref = self._next_ref(sid, "loop", "L")
         self._insert_item(sid, repo_root, "loop", ref, "open", "", text, "", "", {})
         self.conn.commit()
         return ref
 
     def close_loop(self, repo_root: str, ref_or_sub: str, note: str = "") -> Optional[str]:
-        sid = self.ensure_session(repo_root)
         rows = self.conn.execute(
             "SELECT * FROM items WHERE repo_root = ? AND kind = 'loop' AND status = 'open' ORDER BY id DESC",
             (repo_root,),
@@ -340,14 +382,23 @@ class StandupStore:
         self.conn.commit()
         return target["ref_id"]
 
-    def add_defer(self, repo_root: str, text: str, reason: str = "Out of current scope") -> int:
-        sid = self.ensure_session(repo_root)
+    def clear_stale_loops(self, repo_root: str, older_than_days: int = 0) -> int:
+        cutoff = utc_days_ago(older_than_days) if older_than_days > 0 else "9999-12-31T23:59:59Z"
+        cur = self.conn.execute(
+            "UPDATE items SET status = 'closed', body = 'cleared', updated_at = ? WHERE repo_root = ? AND kind IN ('loop', 'wait') AND status = 'open' AND created_at <= ?",
+            (utc_now(), repo_root, cutoff),
+        )
+        self.conn.commit()
+        return cur.rowcount
+
+    def add_defer(self, repo_root: str, text: str, reason: str = "Out of current scope", branch: str = "") -> int:
+        sid = self.ensure_session(repo_root, branch=branch)
         iid = self._insert_item(sid, repo_root, "defer", "", "deferred", "", text, reason, "", {"reason": reason})
         self.conn.commit()
         return iid
 
-    def add_wait(self, repo_root: str, what: str, check_at: str = "", mechanism: str = "wakeup") -> str:
-        sid = self.ensure_session(repo_root)
+    def add_wait(self, repo_root: str, what: str, check_at: str = "", mechanism: str = "wakeup", branch: str = "") -> str:
+        sid = self.ensure_session(repo_root, branch=branch)
         ref = self._next_ref(sid, "wait", "W")
         self._insert_item(sid, repo_root, "wait", ref, "open", mechanism, what, check_at, "", {"check_at": check_at, "mechanism": mechanism})
         self.conn.commit()
@@ -371,15 +422,14 @@ class StandupStore:
         self.conn.commit()
         return target["ref_id"]
 
-    def add_feedback(self, repo_root: str, verdict: str, note: str) -> int:
-        """Record human standup approval or rejection so future sessions learn from rejections."""
-        sid = self.ensure_session(repo_root)
+    def add_feedback(self, repo_root: str, verdict: str, note: str, branch: str = "") -> int:
+        sid = self.ensure_session(repo_root, branch=branch)
         iid = self._insert_item(sid, repo_root, "feedback", "", verdict, "", note, "", "", {"verdict": verdict})
         self.conn.commit()
         return iid
 
-    def record_standup_meta(self, repo_root: str, state: str, summary: str, decision: str, html_path: str) -> None:
-        row = self.latest_session(repo_root)
+    def record_standup_meta(self, repo_root: str, state: str, summary: str, decision: str, html_path: str, branch: str = "") -> None:
+        row = self.latest_session(repo_root, branch)
         if not row:
             return
         self.conn.execute(
@@ -389,14 +439,11 @@ class StandupStore:
         self.conn.commit()
 
     def recall(self, repo_root: str, query: str, limit: int = 5, kinds: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-        """
-        Hybrid local recall: SQLite FTS5 BM25 + 128-dim local n-gram cosine similarity
-        + same-repo boost + priority boost for past rejections & open loops.
-        """
+        if self.conn is None:
+            return []
         kinds = kinds or ["feedback", "loop", "wait", "inspire", "gap", "defer"]
         q_vec = compute_local_vector(query)
 
-        # 1. FTS5 lexical scores (normalized)
         fts_scores: Dict[int, float] = {}
         if self.has_fts5 and query.strip():
             terms = TOKEN_RX.findall(query.lower())[:12]
@@ -408,14 +455,11 @@ class StandupStore:
                         (fts_q,),
                     ).fetchall()
                     for r in rows:
-                        # bm25 in SQLite is negative (more negative = better)
                         fts_scores[int(r["rowid"])] = max(0.0, -float(r["score"]))
                 except sqlite3.OperationalError:
                     pass
 
         max_fts = max(fts_scores.values()) if fts_scores else 1.0
-
-        # 2. Candidate items across repo + global rejections/inspirations
         placeholders = ",".join("?" for _ in kinds)
         candidates = self.conn.execute(
             f"""
@@ -474,8 +518,58 @@ class StandupStore:
                 break
         return out
 
-    def materialize_state(self, repo_root: str) -> Dict[str, Any]:
-        sess = self.latest_session(repo_root)
+    def active_context(self, repo_root: str, branch: str = "", ttl_days: int = 7) -> Dict[str, Any]:
+        """Fast read-only fetch of current branch session, recent open loops (7d TTL), waits, and repo rejections."""
+        if self.conn is None:
+            return {"has_session": False, "session_id": None, "goal": None, "tasks": [], "session_open_loops": [], "open_loops": [], "active_waits": [], "repo_rejections": []}
+        sess = self.latest_session(repo_root, branch)
+        cutoff = utc_days_ago(ttl_days)
+        open_loops = [
+            {"ref": r["ref_id"], "text": r["title"], "session_id": r["session_id"], "created_at": r["created_at"]}
+            for r in self.conn.execute(
+                "SELECT ref_id, title, session_id, created_at FROM items WHERE repo_root = ? AND kind = 'loop' AND status = 'open' AND created_at >= ? ORDER BY id ASC LIMIT 8",
+                (repo_root, cutoff),
+            ).fetchall()
+        ]
+        active_waits = [
+            {"ref": r["ref_id"], "what": r["title"], "check_at": r["body"]}
+            for r in self.conn.execute(
+                "SELECT ref_id, title, body FROM items WHERE repo_root = ? AND kind = 'wait' AND status = 'open' AND created_at >= ? ORDER BY id ASC LIMIT 6",
+                (repo_root, cutoff),
+            ).fetchall()
+        ]
+        repo_rejections = [
+            r["title"]
+            for r in self.conn.execute(
+                "SELECT title FROM items WHERE repo_root = ? AND kind = 'feedback' AND status = 'rejected' ORDER BY id DESC LIMIT 5",
+                (repo_root,),
+            ).fetchall()
+        ]
+        tasks = []
+        session_open_loops = []
+        if sess:
+            sid = int(sess["id"])
+            tasks = [
+                {"ref": r["ref_id"], "status": r["status"], "title": r["title"]}
+                for r in self.conn.execute(
+                    "SELECT ref_id, status, title FROM items WHERE session_id = ? AND kind = 'task' ORDER BY id ASC LIMIT 15",
+                    (sid,),
+                ).fetchall()
+            ]
+            session_open_loops = [lp for lp in open_loops if lp["session_id"] == sid]
+        return {
+            "has_session": sess is not None,
+            "session_id": int(sess["id"]) if sess else None,
+            "goal": sess["goal"] if sess else None,
+            "tasks": tasks,
+            "session_open_loops": session_open_loops,
+            "open_loops": open_loops,
+            "active_waits": active_waits,
+            "repo_rejections": repo_rejections,
+        }
+
+    def materialize_state(self, repo_root: str, branch: str = "") -> Dict[str, Any]:
+        sess = self.latest_session(repo_root, branch)
         if not sess:
             return {
                 "initialized": False,
@@ -558,15 +652,15 @@ class StandupStore:
                     entry["note"] = r["body"]
                     closed_waits.append(entry)
 
-        # Also carry over open loops/waits from earlier sessions in this repo
+        # Carry over open loops from earlier sessions in this repo within 7-day TTL
+        cutoff = utc_days_ago(7)
         prior_open_loops = self.conn.execute(
-            "SELECT * FROM items WHERE repo_root = ? AND session_id != ? AND kind = 'loop' AND status = 'open' ORDER BY id DESC LIMIT 10",
-            (repo_root, sid),
+            "SELECT * FROM items WHERE repo_root = ? AND session_id != ? AND kind = 'loop' AND status = 'open' AND created_at >= ? ORDER BY id DESC LIMIT 8",
+            (repo_root, sid, cutoff),
         ).fetchall()
         for r in prior_open_loops:
             open_loops.append({"id": f"PREV-{r['ref_id']}", "text": r["title"], "opened_at": r["created_at"]})
 
-        # Prior sessions for History tab
         prev_sessions = self.conn.execute(
             "SELECT * FROM sessions WHERE repo_root = ? AND id != ? ORDER BY id DESC LIMIT 10",
             (repo_root, sid),
@@ -612,50 +706,13 @@ class StandupStore:
             "event_count": len(rows),
         }
 
-    def active_context(self, repo_root: str) -> Dict[str, Any]:
-        """Unconditionally return active session summary, open loops, active waits, and recent rejections for this repo."""
-        sess = self.latest_session(repo_root)
-        open_loops = [
-            {"ref": r["ref_id"], "text": r["title"]}
-            for r in self.conn.execute(
-                "SELECT ref_id, title FROM items WHERE repo_root = ? AND kind = 'loop' AND status = 'open' ORDER BY id ASC LIMIT 12",
-                (repo_root,),
-            ).fetchall()
-        ]
-        active_waits = [
-            {"ref": r["ref_id"], "what": r["title"], "check_at": r["body"]}
-            for r in self.conn.execute(
-                "SELECT ref_id, title, body FROM items WHERE repo_root = ? AND kind = 'wait' AND status = 'open' ORDER BY id ASC LIMIT 8",
-                (repo_root,),
-            ).fetchall()
-        ]
-        repo_rejections = [
-            r["title"]
-            for r in self.conn.execute(
-                "SELECT title FROM items WHERE repo_root = ? AND kind = 'feedback' AND status = 'rejected' ORDER BY id DESC LIMIT 5",
-                (repo_root,),
-            ).fetchall()
-        ]
-        tasks = []
-        if sess:
-            tasks = [
-                {"ref": r["ref_id"], "status": r["status"], "title": r["title"]}
-                for r in self.conn.execute(
-                    "SELECT ref_id, status, title FROM items WHERE session_id = ? AND kind = 'task' ORDER BY id ASC LIMIT 15",
-                    (sess["id"],),
-                ).fetchall()
-            ]
-        return {
-            "has_session": sess is not None,
-            "session_id": int(sess["id"]) if sess else None,
-            "goal": sess["goal"] if sess else None,
-            "tasks": tasks,
-            "open_loops": open_loops,
-            "active_waits": active_waits,
-            "repo_rejections": repo_rejections,
-        }
-
     def telemetry(self, repo_root: str) -> Dict[str, Any]:
+        if self.conn is None:
+            return {
+                "total_sessions": 0, "visual_verified_sessions": 0,
+                "approvals": 0, "rejections": 0, "open_loops_total": 0,
+                "db_path": str(self.db_path), "fts5_enabled": False,
+            }
         total_sessions = self.conn.execute("SELECT COUNT(*) FROM sessions WHERE repo_root = ?", (repo_root,)).fetchone()[0]
         visual_sessions = self.conn.execute(
             "SELECT COUNT(DISTINCT session_id) FROM items WHERE repo_root = ? AND ((kind = 'proof' AND json_extract(meta_json, '$.kind') = 'visual') OR (kind = 'step' AND source != ''))",

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-plugin.json",
   "name": "agent-standups",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Local SQLite memory of past standup rejections/open loops (0 API keys), pre-flight inspiration check, Claude Code hooks, and interactive Visual HTML standups (never markdown files).",
   "author": {
     "name": "tyhh00",

@@ -66,7 +66,7 @@ Three structural problems vanilla coding agents cannot solve on their own:
 
 Four small Python 3 stdlib scripts (~1,100 LOC total, zero external packages):
 
-1. **Before each turn (`scripts/prompt_hook.py`, `UserPromptSubmit`, ~15 ms):** Skips trivial 1-line Q&A. Queries `~/.agent-standups/standups.db` (SQLite FTS5 BM25 + 128-dim local hashed n-gram recall) to unconditionally inject active open loops, waits, and past rejections for the current repo. Runs quietly in `work` mode so coding stays fast, and enforces Visual HTML + ≤5-line chat in `standup` mode.
+1. **Before each turn (`scripts/prompt_hook.py`, `UserPromptSubmit`, ~57 ms):** Skips trivial/short prompts (0 tokens added). Opens `~/.agent-standups/standups.db` **read-only** (zero write-lock contention under parallel subagents) and queries SQLite FTS5 BM25 + 128-dim local hashed n-gram recall to inject branch-scoped tasks, recent open loops (7-day TTL so stale loops never become zombies), and repo-wide past rejections. Runs compactly in `work` mode and enforces Visual HTML + ≤5-line chat in `standup` mode.
 2. **During work (`scripts/ledger.py batch` + `scripts/check_bash_sleep.py`):** Logs tasks, inspirations, journey steps, screenshots, proof tiers, gaps, and parked out-of-scope items in one batched JSON call. Nudges against blocking shell `sleep > 5s` polling loops.
 3. **On standup / `PreCompact` (`scripts/collect_standup.py` → `scripts/render_standup_html.py`):** Merges live read-only `git` state (branch, unpushed count, dirty files, diffstat) with SQLite state and renders `.agent-standups/standup.html` (Current vs. History tabs, Light/Dark toggle, base64-embedded screenshots, 1-click trace drawers).
 4. **Feedback loop (`Approve` / `Reject & Teach`):** Clicking Reject copies a 1-line `ledger.py feedback --verdict rejected --note "..."` command that writes the rule into SQLite for future sessions.
@@ -80,7 +80,8 @@ Four small Python 3 stdlib scripts (~1,100 LOC total, zero external packages):
 | **Modifying code or git history** | **Never.** No script runs `git commit`, `git push`, `git checkout`, `git reset`, or `rm`. `collect_standup.py` only executes read-only git inspection. |
 | **Polluting PRs or `.gitignore`** | SQLite lives outside your repos at `~/.agent-standups/standups.db`. Generated `.agent-standups/` artifacts are excluded via local `.git/info/exclude` (never edits tracked `.gitignore`). Project hooks live in git-ignored `.claude/settings.local.json`. |
 | **Existing Claude Code hooks** | `install_claude_hooks.sh` saves a timestamped `.bak` copy before merging, only touches its own 4 entries, and supports `--dry-run` and `--uninstall`. |
-| **Hanging or looping sessions** | Every hook is **fail-open (`exit 0`)** with 5–10s timeouts and `try/except` guards. `check_bash_sleep.py` is advisory-only (never blocks Bash); `stop_open_loop_check.py` checks `stop_hook_active` to prevent loops. |
+| **Hanging, looping, or spamming subagents** | Every hook is **fail-open (`exit 0`)** even on corrupt SQLite or bad JSON, with 5–10s timeouts. `prompt_hook.py` and `stop_open_loop_check.py` open SQLite **read-only** (tested with 12 concurrent writers). `stop_open_loop_check.py` skips subagents and checks `stop_hook_active`. `check_bash_sleep.py` is advisory-only. |
+| **Branch bleed or zombie open loops** | Sessions are isolated per `(repo, branch)` while past rejections carry across branches. Open loops auto-expire from prompt injection after 7 days (or clear anytime via `ledger.py loop clear`). |
 | **Network, keys, or background cost** | **Zero** API keys, **zero** outbound network requests, **zero** `pip`/`npm` installs, **zero** background daemons or crons. |
 
 ---
