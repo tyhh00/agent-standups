@@ -4,7 +4,7 @@ description: Local SQLite memory of past standup rejections/open loops, pre-flig
 license: MIT
 metadata:
   author: tyhh00
-  version: "2.0.0"
+  version: "2.1.0"
   repository: https://github.com/tyhh00/agent-standups
 ---
 

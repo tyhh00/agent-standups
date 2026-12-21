@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Claude Code UserPromptSubmit hook for agent-standups v2.
-1. Detects non-trivial engineering / UI / multi-step / standup / status prompts
-   (skips trivial 1-line factual Q&A so it never adds noise or latency).
-2. Queries local SQLite (FTS5 BM25 + 128-dim local n-gram vector recall, 0 API keys, <15ms)
-   for relevant past human rejections, unresolved open loops, and saved inspirations.
-3. Emits a compact directive guaranteeing reliable skill triggering even on lightweight models (Haiku/Flash)
-   and instructing 1-call `ledger.py batch` logging to keep token overhead minimal.
+Claude Code UserPromptSubmit hook for agent-standups v2.1.
+Splits cleanly into two modes so work turns stay fast & focused while standup turns
+are always grounded, visual, and <=5 lines in chat:
+  - mode="work": unconditionally injects active repo rejections/open loops + 1-line
+    reminder to append to the active SQLite session via `ledger.py batch` (never re-init
+    mid-sprint, never prematurely render standup.html).
+  - mode="standup": unconditionally injects ALL active open loops, active waits, tracked
+    tasks, and past rejections (never dropped by keyword mismatch after compaction!),
+    and enforces `.agent-standups/standup.html` + <=5-line chat reply.
 """
 
 import json
@@ -24,7 +26,7 @@ STANDUP_TRIGGER_RX = re.compile(
     re.I,
 )
 WORK_TRIGGER_RX = re.compile(
-    r"\b(fix|build|implement|refactor|redesign|create|add|deploy|migrate|integrate|debug|test|verify|update|component|endpoint|page|dashboard|empty state|modal|button|api|script|bug|workflow)\b",
+    r"\b(fix|build|implement|refactor|redesign|create|add|deploy|migrate|integrate|debug|test|verify|update|component|endpoint|page|dashboard|empty state|modal|button|api|script|bug|workflow|wave|branch|commit|document)\b",
     re.I,
 )
 TRIVIAL_QA_RX = re.compile(
@@ -41,7 +43,7 @@ def should_activate(prompt: str) -> str:
         return "standup"
     if len(p) < 90 and TRIVIAL_QA_RX.search(p) and not WORK_TRIGGER_RX.search(p):
         return ""
-    if WORK_TRIGGER_RX.search(p) and (len(p) >= 45 or "\n" in p or "," in p or " and " in p.lower()):
+    if WORK_TRIGGER_RX.search(p) and (len(p) >= 35 or "\n" in p or "," in p or " and " in p.lower()):
         return "work"
     return ""
 
@@ -64,14 +66,18 @@ def main() -> int:
     root = find_root(cwd) if cwd else find_root()
     repo = str(root)
 
-    recalled_lines = []
+    ctx = {"has_session": False, "tasks": [], "open_loops": [], "active_waits": [], "repo_rejections": []}
+    extra_recall = []
     try:
         store = StandupStore(default_db_path())
         try:
-            hits = store.recall(repo, prompt, limit=4)
+            ctx = store.active_context(repo)
+            hits = store.recall(repo, prompt, limit=3, kinds=["feedback", "inspire"])
+            seen = set(ctx["repo_rejections"])
             for h in hits:
-                tag = f"{h['kind']}:{h['status']}"
-                recalled_lines.append(f"- [{tag}] {h['title']}")
+                if h["title"] not in seen:
+                    extra_recall.append(f"- [{h['kind']}:{h['status']}] {h['title']}")
+                    seen.add(h["title"])
         finally:
             store.close()
     except Exception:
@@ -81,26 +87,58 @@ def main() -> int:
     collect_py = SCRIPT_DIR / "collect_standup.py"
     render_py = SCRIPT_DIR / "render_standup_html.py"
 
-    parts = [
-        f"[agent-standups active ({mode})]",
-        f"Scripts: `{ledger_py}`, `{collect_py}`, `{render_py}`.",
-        "Required workflow (keep overhead minimal — use 1 batched JSON call, NOT 10 separate calls):",
-        "1. Log goal/scope/tasks/inspirations/proofs/gaps/deferred in 1-2 calls via `python3 <ledger.py> batch --json '{...}'`.",
-        "2. Distinguish proof levels honestly (`built` vs `wired` vs `verified-ui`) and log unconfirmed items under `gaps`.",
-        "3. NEVER write STANDUP.md/REPORT.md. Generate `.agent-standups/standup.html` via `python3 <collect_py> | python3 <render_py> --state ... --summary ... --decision ...`.",
-        "4. Keep your final chat reply to <=5 lines (State, Changed, Git reality, Decision needed, path to `.agent-standups/standup.html`).",
-    ]
-    if recalled_lines:
-        parts.append("Recalled from local SQLite (past rejections / open loops / inspirations — do NOT repeat mistakes):")
-        parts.extend(recalled_lines)
+    parts = [f"[agent-standups ({mode})]"]
 
-    out = {
+    # Always inject repo-scoped past rejections unconditionally (never missed on wording!)
+    if ctx["repo_rejections"]:
+        parts.append("MANDATORY rules learned from past rejected standups in this repo:")
+        for rej in ctx["repo_rejections"]:
+            parts.append(f"- [rejected-rule] {rej}")
+
+    if extra_recall:
+        parts.append("Relevant past inspirations / rejections:")
+        parts.extend(extra_recall)
+
+    # Always inject active open loops & waits unconditionally (survives hard compaction!)
+    if ctx["open_loops"]:
+        parts.append("UNCLOSED OPEN LOOPS from SQLite (carry forward — do NOT drop):")
+        for lp in ctx["open_loops"]:
+            parts.append(f"- [{lp['ref']}] {lp['text']}")
+
+    if ctx["active_waits"]:
+        parts.append("ACTIVE TIMELY WAITS from SQLite:")
+        for w in ctx["active_waits"]:
+            parts.append(f"- [{w['ref']}] {w['what']} ({w['check_at']})")
+
+    if mode == "work":
+        if ctx["has_session"]:
+            parts.append(
+                f"Active SQLite session #{ctx['session_id']} exists (goal: {ctx['goal']}). "
+                f"Finish ALL parts of the user's request first, then log what you did + any new open loops/proofs/deferred items "
+                f"in ONE call via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init` so earlier tasks stay intact; do NOT render standup.html yet)."
+            )
+        else:
+            parts.append(
+                f"Finish ALL parts of the user's request first, then log goal/tasks/proofs/open loops/deferred items "
+                f"in ONE call via `python3 \"{ledger_py}\" batch --json '{{\"init\":{{...}}, ...}}'` (do NOT render standup.html unless asked)."
+            )
+    else:
+        if ctx["has_session"] and ctx["tasks"]:
+            parts.append(f"Tracked tasks in SQLite session #{ctx['session_id']}:")
+            for t in ctx["tasks"]:
+                parts.append(f"- [{t['ref']}:{t['status']}] {t['title']}")
+        parts.extend([
+            f"1. First log any remaining tasks/proofs/gaps/loops via `python3 \"{ledger_py}\" batch --json '{{...}}'` (do NOT pass `init` if session exists).",
+            f"2. Generate Visual HTML standup (NEVER write STANDUP.md/REPORT.md): `python3 \"{collect_py}\" | python3 \"{render_py}\" --state ... --summary ... --decision ...`.",
+            "3. HARD CHAT LIMIT: Put ALL tables, diffs, and details inside `.agent-standups/standup.html`. Reply in chat with AT MOST 5 short lines (State, Changed, Git/push reality, Decision/open loops, path `.agent-standups/standup.html`).",
+        ])
+
+    print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": "\n".join(parts),
         }
-    }
-    print(json.dumps(out))
+    }))
     return 0
 
 

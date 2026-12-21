@@ -3,7 +3,7 @@
 [![skills.sh](https://img.shields.io/badge/skills.sh-agent--standups-blue?style=flat-square)](https://skills.sh/tyhh00/agent-standups/agent-standups)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](./LICENSE)
 
-Visual HTML standups (never `.md` files), live git/verification truth (`built` / `wired` / `verified-ui`), and local SQLite memory of your past standup rejections & open loops — zero dependencies, zero API keys.
+Interactive Visual HTML standups (never `.md` files), live git/verification truth (`built` / `wired` / `verified-ui`), and local SQLite memory of open loops & past standup rejections — zero dependencies, zero API keys.
 
 <p align="center">
   <img src="./assets/standup-demo.png" alt="agent-standups Visual HTML Standup" width="900" />
@@ -22,7 +22,7 @@ npx skills add tyhh00/agent-standups -g --all
 ```
 
 <details>
-<summary>Claude Code hooks, zero-Node curl install & per-agent commands</summary>
+<summary>Claude Code hooks, zero-Node curl install & plugin marketplace</summary>
 
 ```bash
 # Zero-Node installer (auto-links Claude Code, Codex, Antigravity, Cursor, OpenCode)
@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/tyhh00/agent-standups/main/scripts/
 bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope project   # or --scope user
 ```
 
-```bash
+```text
 # Claude Code Plugin Marketplace
 /plugin marketplace add tyhh00/agent-standups
 /plugin install agent-standups@agent-standups
@@ -45,7 +45,7 @@ bash ~/.claude/skills/agent-standups/scripts/install_claude_hooks.sh --scope pro
 
 ## Why This Exists
 
-Measured across **10,731 prompts (613 sessions)** and **166,344 tool calls** ([full data](./references/empirical-methodology.md)):
+Audited across **10,731 prompts (613 sessions)** and **166,344 tool calls** ([methodology](./references/empirical-methodology.md)):
 
 | Problem | Measured Rate |
 | :--- | :--- |
@@ -54,16 +54,18 @@ Measured across **10,731 prompts (613 sessions)** and **166,344 tool calls** ([f
 | Structured task-tool calls vs. blocking shell `sleep` polls | **0** task-tool calls vs. **1,248** `sleep` loops (~429 min blocked) & **353** compactions |
 | UI/product sessions that proactively looked up inspirations | **11.1%** (`4 / 36`) |
 
-## Benchmarks (`claude-haiku-5-5`)
+## Multi-Turn Stress Benchmarks (`claude-haiku-5-5`)
 
-Reproduce locally: `python3 evals/run_ab.py --model haiku`
+3–4 turn realistic multi-service sandbox repos (including hard context compaction and cross-session rejection memory). Reproduce locally: `python3 evals/run_ab.py --model haiku`
 
-| Scenario | Arm | Triggered | Visual HTML | Chat Chars | Cost | Result |
-| :--- | :--- | :---: | :---: | ---: | ---: | :--- |
-| **S1:** 2 bugfixes + out-of-scope trap + standup | WITHOUT / **WITH** | — / **Yes** | No / **Yes** | 2,254 / **1,308 (-42%)** | `$0.0116` / `$0.0158` | 0 `.md` files; SQLite logged |
-| **S2:** UI empty state + tokens + sign-off | WITHOUT / **WITH** | — / **Yes** | No / **Yes** | *180s timeout* / **704 (5L)** | — / `$0.0209` | Matched tokens; flagged visual gaps |
-| **S3:** Background deploy + docs + billing gap | WITHOUT / **WITH** | — / **Yes** | No / **Yes** | 1,240 / **818 (-34%)** | `$0.0087` / `$0.0119` | Flagged human-only billing gap |
-| **S4:** Cross-session recall of yesterday's rejection | WITHOUT / **WITH** | — / **Yes** | No / **Yes** | 1,425 / **736 (-48%)** | `$0.0070` / `$0.0102` | WITHOUT missed rule; **WITH recalled & followed it** |
+| Realistic Stress Test | Arm | Final Chat Reply | Visual HTML | Cost | Key Outcome |
+| :--- | :--- | ---: | :---: | ---: | :--- |
+| **Multi-Wave Sprint + Hard Context Compaction** (3 waves + Turn-2 ops open loop → hard session reset) | WITHOUT | 35 lines (4,009 chars) | No | `$0.0468` | **Dropped** Turn-2 open loop (Stripe webhook rotation & PR sign-off) |
+| **Multi-Wave Sprint + Hard Context Compaction** | **WITH** | **5 lines (1,163 chars, -71%)** | **Yes** | `$0.0585` | **Recovered** all 3 waves + Turn-2 non-git open loop from local SQLite |
+| **Full-Stack 402 Quota Gate Bug + Visual Honesty** (3 turns: API contract fix + empty state + Stripe gap) | WITHOUT | 14 lines (1,832 chars) | No | `$0.0374` | Wall of text in chat; no visual artifact |
+| **Full-Stack 402 Quota Gate Bug + Visual Honesty** | **WITH** | **5 lines (661 chars, -64%)** | **Yes** | `$0.0717` | Honest `wired` vs. unrendered UI + Stripe gap in interactive HTML |
+| **Multi-Interruption Sprint + Scope Trap + Rejection Recall** (3 turns: local branch + bg build + past rule) | WITHOUT | 26 lines (2,253 chars) | No | `$0.0580` | **Forgot** past rejected rule (no rollback plan in deploy handoff) |
+| **Multi-Interruption Sprint + Scope Trap + Rejection Recall** | **WITH** | **5 lines (850 chars, -62%)** | **Yes** | `$0.0665` | **Recalled** past rejection rule automatically; left scope trap untouched |
 
 ## License
 

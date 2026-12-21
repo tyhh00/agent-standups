@@ -612,6 +612,49 @@ class StandupStore:
             "event_count": len(rows),
         }
 
+    def active_context(self, repo_root: str) -> Dict[str, Any]:
+        """Unconditionally return active session summary, open loops, active waits, and recent rejections for this repo."""
+        sess = self.latest_session(repo_root)
+        open_loops = [
+            {"ref": r["ref_id"], "text": r["title"]}
+            for r in self.conn.execute(
+                "SELECT ref_id, title FROM items WHERE repo_root = ? AND kind = 'loop' AND status = 'open' ORDER BY id ASC LIMIT 12",
+                (repo_root,),
+            ).fetchall()
+        ]
+        active_waits = [
+            {"ref": r["ref_id"], "what": r["title"], "check_at": r["body"]}
+            for r in self.conn.execute(
+                "SELECT ref_id, title, body FROM items WHERE repo_root = ? AND kind = 'wait' AND status = 'open' ORDER BY id ASC LIMIT 8",
+                (repo_root,),
+            ).fetchall()
+        ]
+        repo_rejections = [
+            r["title"]
+            for r in self.conn.execute(
+                "SELECT title FROM items WHERE repo_root = ? AND kind = 'feedback' AND status = 'rejected' ORDER BY id DESC LIMIT 5",
+                (repo_root,),
+            ).fetchall()
+        ]
+        tasks = []
+        if sess:
+            tasks = [
+                {"ref": r["ref_id"], "status": r["status"], "title": r["title"]}
+                for r in self.conn.execute(
+                    "SELECT ref_id, status, title FROM items WHERE session_id = ? AND kind = 'task' ORDER BY id ASC LIMIT 15",
+                    (sess["id"],),
+                ).fetchall()
+            ]
+        return {
+            "has_session": sess is not None,
+            "session_id": int(sess["id"]) if sess else None,
+            "goal": sess["goal"] if sess else None,
+            "tasks": tasks,
+            "open_loops": open_loops,
+            "active_waits": active_waits,
+            "repo_rejections": repo_rejections,
+        }
+
     def telemetry(self, repo_root: str) -> Dict[str, Any]:
         total_sessions = self.conn.execute("SELECT COUNT(*) FROM sessions WHERE repo_root = ?", (repo_root,)).fetchone()[0]
         visual_sessions = self.conn.execute(
