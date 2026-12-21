@@ -41,8 +41,8 @@ def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
     upstream = run_git(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
 
     ahead, behind = 0, 0
-    if upstream:
-        ab = run_git(root, ["rev-list", "--left-right", "--count", f"HEAD...{upstream}"])
+    if upstream and not upstream.startswith("-"):
+        ab = run_git(root, ["rev-list", "--left-right", "--count", f"HEAD...{upstream}", "--"])
         if ab and len(ab.split()) == 2:
             ahead, behind = int(ab.split()[0]), int(ab.split()[1])
 

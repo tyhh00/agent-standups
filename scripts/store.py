@@ -85,8 +85,17 @@ class StandupStore:
             self.conn = None
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.db_path.parent, 0o700)
+        except OSError:
+            pass
         uri = f"file:{self.db_path}?mode=ro" if readonly else str(self.db_path)
         self.conn = sqlite3.connect(uri, uri=readonly, timeout=10.0)
+        if not readonly and self.db_path.exists():
+            try:
+                os.chmod(self.db_path, 0o600)
+            except OSError:
+                pass
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA busy_timeout = 8000;")
         if readonly:

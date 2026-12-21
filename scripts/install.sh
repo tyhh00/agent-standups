@@ -41,8 +41,11 @@ mkdir -p "$(dirname "$INSTALL_ROOT")"
 if [[ -d "$INSTALL_ROOT/.git" ]]; then
   echo "Updating agent-standups in $INSTALL_ROOT..."
   git -C "$INSTALL_ROOT" pull --ff-only --quiet
+elif [[ -e "$INSTALL_ROOT" ]]; then
+  echo "Error: $INSTALL_ROOT already exists and is not an agent-standups git clone. Refusing to delete it." >&2
+  echo "Move or remove it manually, or set AGENT_STANDUPS_HOME to a clean path." >&2
+  exit 1
 else
-  rm -rf "$INSTALL_ROOT"
   echo "Cloning agent-standups into $INSTALL_ROOT..."
   git clone --depth 1 --quiet "$REPO_URL" "$INSTALL_ROOT"
 fi

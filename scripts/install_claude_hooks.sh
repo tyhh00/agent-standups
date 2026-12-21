@@ -61,6 +61,7 @@ fi
 
 python3 - "$TARGET" "$SCRIPT_DIR" "$DRY_RUN" "$UNINSTALL" <<'PY'
 import json
+import shlex
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -81,7 +82,7 @@ desired = {
             "hooks": [
                 {
                     "type": "command",
-                    "command": f"python3 \"{script_dir / 'prompt_hook.py'}\"",
+                    "command": f"python3 {shlex.quote(str(script_dir / 'prompt_hook.py'))}",
                     "timeout": 5,
                 }
             ],
@@ -93,7 +94,7 @@ desired = {
             "hooks": [
                 {
                     "type": "command",
-                    "command": f"python3 \"{script_dir / 'collect_standup.py'}\" --compact-note",
+                    "command": f"python3 {shlex.quote(str(script_dir / 'collect_standup.py'))} --compact-note",
                     "timeout": 10,
                 }
             ],
@@ -105,7 +106,7 @@ desired = {
             "hooks": [
                 {
                     "type": "command",
-                    "command": f"python3 \"{script_dir / 'check_bash_sleep.py'}\"",
+                    "command": f"python3 {shlex.quote(str(script_dir / 'check_bash_sleep.py'))}",
                     "timeout": 5,
                 }
             ],
@@ -117,7 +118,7 @@ desired = {
             "hooks": [
                 {
                     "type": "command",
-                    "command": f"python3 \"{script_dir / 'stop_open_loop_check.py'}\"",
+                    "command": f"python3 {shlex.quote(str(script_dir / 'stop_open_loop_check.py'))}",
                     "timeout": 10,
                 }
             ],
