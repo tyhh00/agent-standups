@@ -77,9 +77,10 @@ Four small Python 3 stdlib scripts (~1,100 LOC total, zero external packages):
 
 | Concern | Actual Behavior in Code |
 | :--- | :--- |
-| **Modifying code or git history** | **Never.** No script runs `git commit`, `git push`, `git checkout`, `git reset`, or `rm`. `collect_standup.py` only executes read-only git inspection. |
+| **Modifying code or git history** | **Never.** No script runs `git commit`, `git push`, `git checkout`, `git reset`, or `rm`. All `git` reads use `--no-optional-locks` with 3–4s timeouts so hooks never race `.git/index.lock`. |
 | **Polluting PRs or `.gitignore`** | SQLite lives outside your repos at `~/.agent-standups/standups.db`. Generated `.agent-standups/` artifacts are excluded via local `.git/info/exclude` (never edits tracked `.gitignore`). Project hooks live in git-ignored `.claude/settings.local.json`. |
-| **Existing Claude Code hooks** | `install_claude_hooks.sh` saves a timestamped `.bak` copy before merging, only touches its own 4 entries, and supports `--dry-run` and `--uninstall`. |
+| **Existing Claude Code hooks** | `install_claude_hooks.sh` refuses to touch corrupt JSON, writes a timestamped `.bak` copy, merges atomically (`fsync` + `os.replace`), only touches its own 4 entries, and supports `--dry-run` and `--uninstall`. |
+| **Secrets, symlinks & file permissions** | `render_standup_html.py` auto-redacts API keys, Bearer tokens, and DB passwords (`[REDACTED]`), restricts embedded images to repo/temp paths (blocking symlink/path traversal), and locks `~/.agent-standups` (`0700`) and `standups.db` (`0600`). |
 | **Hanging, looping, or spamming subagents** | Every hook is **fail-open (`exit 0`)** even on corrupt SQLite or bad JSON, with 5–10s timeouts. `prompt_hook.py` and `stop_open_loop_check.py` open SQLite **read-only** (tested with 12 concurrent writers). `stop_open_loop_check.py` skips subagents and checks `stop_hook_active`. `check_bash_sleep.py` is advisory-only. |
 | **Branch bleed or zombie open loops** | Sessions are isolated per `(repo, branch)` while past rejections carry across branches. Open loops auto-expire from prompt injection after 7 days (or clear anytime via `ledger.py loop clear`). |
 | **Network, keys, or background cost** | **Zero** API keys, **zero** outbound network requests, **zero** `pip`/`npm` installs, **zero** background daemons or crons. |

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Claude Code PreToolUse (Bash) hook helper for agent-standups.
-Detects blocking shell `sleep N` polling commands where N > 5 (ignoring heredocs)
-and nudges the agent toward native ScheduleWakeup / Monitor + ledger.py wait.
-Always exits 0 (advisory nudge via stderr/additionalContext, never hard-blocks valid scripts).
+Claude Code PreToolUse (Bash) hook helper for agent-standups v2.4.
+Detects blocking shell `sleep N` polling commands where N > 5s (including `1m`/`2m`/`1h` suffixes),
+ignoring heredocs, quoted strings, and huge (>64KB) payloads.
+Always exits 0 (advisory nudge only, never blocks valid commands).
 """
 
 import json
@@ -12,18 +12,23 @@ import sys
 
 
 HEREDOC_RX = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?.*?\n\1\b", re.S)
-SLEEP_RX = re.compile(r"(?:^|&&|\|\||;|\bthen\b|\bdo\b)\s*sleep\s+(\d+(?:\.\d+)?)")
+QUOTED_RX = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+SLEEP_RX = re.compile(r"(?:^|&&|\|\||;|\bthen\b|\bdo\b)\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)\b")
+UNIT_MULT = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
 def find_long_sleeps(cmd: str):
+    if len(cmd) > 65536:
+        return []
     stripped = HEREDOC_RX.sub("", cmd)
     found = []
     for line in stripped.splitlines():
         l = line.strip()
         if not l or l.startswith("#"):
             continue
-        for m in SLEEP_RX.finditer(l):
-            secs = float(m.group(1))
+        unquoted = QUOTED_RX.sub('""', l)
+        for m in SLEEP_RX.finditer(unquoted):
+            secs = float(m.group(1)) * UNIT_MULT.get(m.group(2), 1.0)
             if secs > 5:
                 found.append(secs)
     return found
@@ -50,7 +55,7 @@ def main() -> int:
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "additionalContext": (
-                    f"[agent-standups] Detected blocking shell `sleep {max_s}`. "
+                    f"[agent-standups] Detected blocking shell `sleep {max_s}s`. "
                     "Avoid blocking shell sleep loops for deploys/CI/builds—use native "
                     "ScheduleWakeup or Monitor and record it with `ledger.py wait add`."
                 ),

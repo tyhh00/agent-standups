@@ -20,19 +20,25 @@ from store import StandupStore, default_db_path, utc_now  # noqa: E402
 LEDGER_DIRNAME = ".agent-standups"
 
 
+def run_git_ro(args: List[str], cwd: Optional[Path] = None) -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", *args],
+            cwd=str(cwd) if cwd else None,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+    except Exception:
+        return ""
+
+
 def find_root(explicit_root: Optional[str] = None) -> Path:
     if explicit_root:
         return Path(explicit_root).resolve()
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--show-toplevel"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        if out:
-            return Path(out)
-    except Exception:
-        pass
+    out = run_git_ro(["rev-parse", "--show-toplevel"])
+    if out:
+        return Path(out)
     return Path.cwd().resolve()
 
 
@@ -109,13 +115,7 @@ def print_human_status(state: Dict[str, Any]) -> None:
 
 
 def current_branch(root: Path) -> str:
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(root), stderr=subprocess.DEVNULL, text=True,
-        ).strip()
-    except Exception:
-        return ""
+    return run_git_ro(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
 
 
 def apply_batch(store: StandupStore, repo: str, payload: Dict[str, Any], branch: str = "") -> Dict[str, int]:

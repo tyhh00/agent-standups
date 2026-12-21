@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Render a deterministic standup JSON bundle (from collect_standup.py) into a clean,
-2-column desktop-app Visual HTML Standup Room:
-  - Crisp typography (Inter / SF Pro / system sans + clean monospace), light/dark toggle
-  - Left rail: branch/git reality, personified Agent Crew feed, compact task progress, parked items
-  - Main stage: 1-click Approve / Reject & Teach header, high-contrast Visual Proof stage
-    with embedded click-to-zoom screenshots, and a clean Verified Checks vs. Honest Gaps split
-  - Zero nested-box clutter; fits cleanly above the fold on desktop
+Render a deterministic standup JSON bundle (from collect_standup.py) into a calm,
+editorial Visual HTML Walkthrough inspired by first-principles product proofing:
+  - Warm paper canvas (#FAF9F6), crisp typography (Inter / system sans + monospace), generous whitespace
+  - Story-first single reading column (820px) — zero sidebar clutter, zero badge soup
+  - Real side-by-side Before vs. After (or full-width step) visual frames on a soft neutral matte
+  - Design thinking inline at the exact moment it shaped, with 1-click "See underneath" trace drawers
+  - Quiet typographic Verified vs. Still Open / Needs Your Eye close-out + Approve / Reject & Teach at the end
+  - Hardened: strict repo/tmp image path boundary, automatic secret/token redaction, zero innerHTML XSS
 Zero external dependencies (Python 3 stdlib only).
 """
 
@@ -15,6 +16,7 @@ import base64
 import html
 import json
 import mimetypes
+import re
 import sys
 import tempfile
 import webbrowser
@@ -29,36 +31,26 @@ from store import StandupStore, default_db_path  # noqa: E402
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
-AGENTS = {
-    "builder": {
-        "name": "Builder",
-        "bg": "#18181B",
-        "fg": "#FAFAFA",
-        "svg": '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-    },
-    "verifier": {
-        "name": "Verifier",
-        "bg": "#047857",
-        "fg": "#FFFFFF",
-        "svg": '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
-    },
-    "scout": {
-        "name": "Scout",
-        "bg": "#4F46E5",
-        "fg": "#FFFFFF",
-        "svg": '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
-    },
-    "lead": {
-        "name": "Standup Lead",
-        "bg": "#B45309",
-        "fg": "#FFFFFF",
-        "svg": '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>',
-    },
-}
+SECRET_PATTERNS = [
+    (re.compile(r"(Authorization\s*:\s*Bearer\s+)[^\s'\"\\]+", re.I), r"\1[REDACTED]"),
+    (re.compile(r"\b(sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_\-]{16,})\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(gh[pousr]_[A-Za-z0-9_]{20,})\b"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\b(xox[baprs]-[A-Za-z0-9\-]{10,})\b"), "[REDACTED_SLACK_TOKEN]"),
+    (re.compile(r"\b(AKIA[0-9A-Z]{16})\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"((?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis)://[^:\s/@]+:)([^@\s/]+)(@)", re.I), r"\1[REDACTED]\3"),
+    (re.compile(r"\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)\s*=\s*)['\"]?[^\s'\"\\;]{8,}['\"]?"), r"\1[REDACTED]"),
+]
+
+
+def redact_secrets(text: str) -> str:
+    s = text
+    for rx, rep in SECRET_PATTERNS:
+        s = rx.sub(rep, s)
+    return s
 
 
 def esc(v: Any) -> str:
-    return html.escape("" if v is None else str(v), quote=True)
+    return html.escape("" if v is None else redact_secrets(str(v)), quote=True)
 
 
 def infer_state(bundle: Dict[str, Any], explicit: Optional[str]) -> str:
@@ -74,19 +66,8 @@ def infer_state(bundle: Dict[str, Any], explicit: Optional[str]) -> str:
     return "SHIPPED"
 
 
-def state_palette(state: str) -> Dict[str, str]:
-    s = state.upper()
-    if s == "SHIPPED":
-        return {"bg": "#ECFDF5", "fg": "#065F46", "bd": "#A7F3D0", "dot": "#10B981"}
-    if s == "READY FOR REVIEW":
-        return {"bg": "#EFF6FF", "fg": "#1E40AF", "bd": "#BFDBFE", "dot": "#3B82F6"}
-    if s == "BLOCKED":
-        return {"bg": "#FEF2F2", "fg": "#991B1B", "bd": "#FECACA", "dot": "#EF4444"}
-    return {"bg": "#FFFBEB", "fg": "#92400E", "bd": "#FDE68A", "dot": "#F59E0B"}
-
-
 def maybe_embed_image(ref: str, root: Path) -> Optional[str]:
-    """Embed local images ONLY if their resolved realpath is inside the repo root or system temp dir."""
+    """Embed local images ONLY if their resolved realpath sits inside repo root or system temp dir."""
     if not ref or ref.startswith(("http://", "https://", "data:")):
         return None
     p = Path(ref)
@@ -109,31 +90,14 @@ def maybe_embed_image(ref: str, root: Path) -> Optional[str]:
     return f"data:{mime};base64,{b64}"
 
 
-def agent_row(key: str, stat: str, detail: str) -> str:
-    a = AGENTS[key]
-    return (
-        f'<div class="crew-row">'
-        f'<span class="av" style="background:{a["bg"]};color:{a["fg"]}">{a["svg"]}</span>'
-        f'<div class="crew-txt">'
-        f'<div class="crew-top"><strong>{esc(a["name"])}</strong><span class="crew-stat">{esc(stat)}</span></div>'
-        f'<div class="crew-sub">{esc(detail)}</div>'
-        f'</div>'
-        f'</div>'
-    )
-
-
 def render_html(bundle: Dict[str, Any], root: Path, state: str, summary: str, decision: str) -> str:
     ledger = bundle.get("ledger") or {}
     git = bundle.get("git") or {}
     flags = bundle.get("flags") or {}
 
-    goal = ledger.get("goal") or "Session Standup"
-    scope = ledger.get("scope") or ""
+    goal = ledger.get("goal") or "Standup Walkthrough"
     done_tasks = ledger.get("tasks_done") or []
     rem_tasks = ledger.get("tasks_remaining") or []
-    total_tasks = len(done_tasks) + len(rem_tasks)
-    pct = int(round(100 * len(done_tasks) / total_tasks)) if total_tasks else 0
-
     steps = ledger.get("steps") or []
     visual_proofs = ledger.get("visual_proofs") or []
     eng_proofs = ledger.get("eng_proofs") or []
@@ -143,16 +107,22 @@ def render_html(bundle: Dict[str, Any], root: Path, state: str, summary: str, de
     active_waits = ledger.get("active_waits") or []
     deferred = ledger.get("deferred_tangents") or []
     history = ledger.get("history") or []
-    pal = state_palette(state)
 
     # Auto-discover any PNG/JPG/WebP saved directly into .agent-standups/
-    step_medias = {s.get("media") for s in steps if s.get("media")}
+    step_medias = set()
+    for s in steps:
+        for part in str(s.get("media") or "").split("|"):
+            if part.strip():
+                step_medias.add(part.strip())
     extra_visuals = [vp for vp in visual_proofs if vp.get("ref") not in step_medias]
     embedded_paths = set()
     for ref in list(step_medias) + [vp.get("ref", "") for vp in extra_visuals]:
         if ref and not ref.startswith(("http://", "https://", "data:")):
             rp = Path(ref) if Path(ref).is_absolute() else (root / ref)
-            embedded_paths.add(rp.resolve())
+            try:
+                embedded_paths.add(rp.resolve())
+            except Exception:
+                pass
     local_dir = root / ".agent-standups"
     if local_dir.is_dir():
         for img_p in sorted(local_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)[:6]:
@@ -160,160 +130,135 @@ def render_html(bundle: Dict[str, Any], root: Path, state: str, summary: str, de
                 extra_visuals.append({"ref": str(img_p), "result": "pass", "level": "verified-ui", "note": img_p.name})
                 embedded_paths.add(img_p.resolve())
 
-    # Git pills
+    # Quiet metadata strip
     if git.get("is_git_repo"):
         dirty_n = git.get("staged_count", 0) + git.get("unstaged_count", 0) + git.get("untracked_count", 0)
         unpushed = git.get("unpushed_commits", 0)
-        git_html = (
-            f'<div class="git-line"><code>{esc(git.get("branch"))}</code>'
-            f'<span class="sep">·</span><code>{esc(git.get("head"))}</code></div>'
-            f'<div class="git-sub">{"0 unpushed" if unpushed == 0 else f"{unpushed} unpushed"} · '
-            f'{"clean tree" if dirty_n == 0 else f"{dirty_n} uncommitted"}</div>'
-        )
+        git_meta = f"{git.get('branch')} · {git.get('head')} · {unpushed} unpushed · {'clean' if dirty_n == 0 else f'{dirty_n} uncommitted'}"
     else:
-        git_html = '<div class="git-sub">Not a git repository</div>'
+        git_meta = "local workspace"
 
-    # Left rail: Crew roster with real concise status lines
-    b_detail = done_tasks[0]["title"] if done_tasks else (rem_tasks[0]["title"] if rem_tasks else "No tasks logged")
-    v_detail = eng_proofs[0]["note"] or eng_proofs[0]["ref"] if eng_proofs else "No automated checks logged"
-    s_detail = inspirations[0]["source"] if inspirations else "No external refs logged"
-    l_detail = (gaps[0]["text"] if gaps else (open_loops[0]["text"] if open_loops else "No open blockers"))
-    crew_html = "".join([
-        agent_row("builder", f"{len(done_tasks)}/{total_tasks}", b_detail),
-        agent_row("verifier", f"{len(eng_proofs) + len(visual_proofs)} checks", v_detail),
-        agent_row("scout", f"{len(inspirations)} refs", s_detail),
-        agent_row("lead", f"{len(gaps) + len(open_loops)} open", l_detail),
-    ])
+    state_dot = "#16A34A" if state == "SHIPPED" else ("#DC2626" if state == "BLOCKED" else ("#D97706" if state == "IN PROGRESS" else "#2563EB"))
 
-    # Left rail: Compact tasks
-    t_items = []
-    for t in done_tasks:
-        t_items.append(f'<li class="t-item done"><span class="chk ok">✓</span><span>{esc(t["title"])}</span></li>')
-    for t in rem_tasks:
-        sym = "!" if t.get("status") == "blocked" else "○"
-        cls = "bad" if t.get("status") == "blocked" else ""
-        t_items.append(f'<li class="t-item"><span class="chk {cls}">{sym}</span><span>{esc(t["title"])}</span></li>')
-    tasks_html = f'<ul class="t-list">{"".join(t_items)}</ul>' if t_items else '<p class="muted">No tasks logged.</p>'
+    # Journey chapters (supports single media OR `before.png|after.png` side-by-side comparison!)
+    chapters: List[str] = []
+    for idx, s in enumerate(steps, 1):
+        media_raw = str(s.get("media") or "").strip()
+        media_parts = [m.strip() for m in media_raw.split("|") if m.strip()]
+        media_html = ""
+        if len(media_parts) == 2:
+            b_uri = maybe_embed_image(media_parts[0], root)
+            a_uri = maybe_embed_image(media_parts[1], root)
+            if b_uri and a_uri:
+                media_html = (
+                    '<div class="compare-grid">'
+                    f'<figure class="frame"><div class="frame-lbl">Before</div><img src="{b_uri}" alt="Before" onclick="openZoom(this.src)" /></figure>'
+                    f'<figure class="frame after"><div class="frame-lbl">After</div><img src="{a_uri}" alt="After" onclick="openZoom(this.src)" /></figure>'
+                    '</div>'
+                )
+        elif len(media_parts) == 1:
+            uri = maybe_embed_image(media_parts[0], root)
+            if uri:
+                media_html = f'<figure class="frame single"><img src="{uri}" alt="{esc(s["title"])}" onclick="openZoom(this.src)" /></figure>'
+            elif media_parts[0].startswith(("http://", "https://")):
+                media_html = f'<p class="link-line"><a href="{esc(media_parts[0])}" target="_blank" rel="noopener">{esc(media_parts[0])} ↗</a></p>'
 
-    # Left rail: Parked out of scope
-    defer_html = (
-        '<ul class="t-list">' + "".join(f'<li class="t-item"><span class="chk">–</span><span>{esc(d["text"])}</span></li>' for d in deferred) + '</ul>'
-        if deferred else '<p class="muted">None.</p>'
-    )
-
-    # Main stage: Visual Proof Showcase (embed primary image prominently on a dark contrast stage!)
-    primary_shot_html = ""
-    other_steps_html = []
-    for s in steps:
-        st = (s.get("status") or "pass").lower()
-        st_cls = "ok" if st == "pass" else ("bad" if st == "fail" else "warn")
-        wait_badge = f'<span class="pill">{s["wait_ms"]} ms</span>' if s.get("wait_ms") is not None else ""
-        data_uri = maybe_embed_image(s.get("media", ""), root) if s.get("media") else None
-        under = f'<details class="trace"><summary>System trace</summary><pre>{esc(s["underneath"])}</pre></details>' if s.get("underneath") else ""
-        choice = f'<div class="why"><strong>Design choice:</strong> {esc(s["choice"])}</div>' if s.get("choice") else ""
-        if data_uri and not primary_shot_html:
-            primary_shot_html = (
-                f'<div class="stage-block">'
-                f'<div class="stage-head">'
-                f'<div><span class="kicker">Visual Proof</span><h3>{esc(s["title"])}</h3></div>'
-                f'<div class="pills">{wait_badge}<span class="pill ok">verified-ui</span></div>'
-                f'</div>'
-                f'<div class="shot-stage"><img src="{data_uri}" alt="{esc(s["title"])}" class="shot-img" onclick="openZoom(this.src)" /></div>'
-                f'<div class="stage-foot">'
-                f'{"<p class=saw>" + esc(s["saw"]) + "</p>" if s.get("saw") else ""}'
-                f'{choice}{under}'
-                f'</div>'
-                f'</div>'
-            )
-        else:
-            img_inline = f'<div class="shot-stage small"><img src="{data_uri}" alt="{esc(s["title"])}" class="shot-img" onclick="openZoom(this.src)" /></div>' if data_uri else ""
-            other_steps_html.append(
-                f'<div class="step-row">'
-                f'<div class="step-top"><strong>{esc(s["title"])}</strong><div class="pills">{wait_badge}<span class="pill {st_cls}">{esc(st)}</span></div></div>'
-                f'{"<div class=step-desc>" + esc(s["saw"] or s["did"]) + "</div>" if (s.get("saw") or s.get("did")) else ""}'
-                f'{img_inline}{choice}{under}'
-                f'</div>'
-            )
+        wait_note = f' <span class="wait-meta">· {s["wait_ms"]} ms</span>' if s.get("wait_ms") is not None else ""
+        story_lines = []
+        if s.get("did"):
+            story_lines.append(f'<p class="story">{esc(s["did"])}</p>')
+        if s.get("saw"):
+            story_lines.append(f'<p class="story strong">{esc(s["saw"])}</p>')
+        choice_html = f'<p class="choice"><span>Why we built it this way —</span> {esc(s["choice"])}</p>' if s.get("choice") else ""
+        under_html = (
+            f'<details class="under"><summary>See underneath</summary><pre>{esc(s["underneath"])}</pre></details>'
+            if s.get("underneath") else ""
+        )
+        chapters.append(
+            f'<section class="chapter">'
+            f'<div class="chap-head"><span class="chap-num">0{idx}</span><h2>{esc(s.get("title") or "Step")}{wait_note}</h2></div>'
+            f'{"".join(story_lines)}'
+            f'{media_html}'
+            f'{choice_html}'
+            f'{under_html}'
+            f'</section>'
+        )
 
     for vp in extra_visuals:
-        data_uri = maybe_embed_image(vp.get("ref", ""), root)
-        if data_uri and not primary_shot_html:
-            primary_shot_html = (
-                f'<div class="stage-block">'
-                f'<div class="stage-head"><div><span class="kicker">Visual Proof</span><h3>{esc(vp.get("note") or vp.get("ref"))}</h3></div>'
-                f'<div class="pills"><span class="pill ok">{esc(vp.get("level") or "verified-ui")}</span></div></div>'
-                f'<div class="shot-stage"><img src="{data_uri}" alt="{esc(vp.get("ref"))}" class="shot-img" onclick="openZoom(this.src)" /></div>'
-                f'</div>'
-            )
-        elif data_uri:
-            other_steps_html.append(
-                f'<div class="step-row"><div class="step-top"><strong>{esc(vp.get("note") or vp.get("ref"))}</strong><span class="pill ok">verified-ui</span></div>'
-                f'<div class="shot-stage small"><img src="{data_uri}" class="shot-img" onclick="openZoom(this.src)" /></div></div>'
+        uri = maybe_embed_image(vp.get("ref", ""), root)
+        if uri:
+            chapters.append(
+                f'<section class="chapter">'
+                f'<div class="chap-head"><h2>{esc(vp.get("note") or vp.get("ref"))}</h2></div>'
+                f'<figure class="frame single"><img src="{uri}" alt="{esc(vp.get("ref"))}" onclick="openZoom(this.src)" /></figure>'
+                f'</section>'
             )
 
-    if not primary_shot_html and not other_steps_html:
-        visual_section = (
-            '<div class="unverified-bar"><strong>Unverified visually</strong> — No screenshot or browser render was captured in this session.</div>'
+    if not chapters:
+        chapters_html = (
+            '<div class="unverified">'
+            '<strong>Not verified visually yet.</strong> No screenshot or rendered walkthrough was captured in this run.'
+            '</div>'
         )
     else:
-        steps_list = f'<div class="steps-list">{"".join(other_steps_html)}</div>' if other_steps_html else ""
-        visual_section = primary_shot_html + steps_list
+        chapters_html = "".join(chapters)
 
-    # Verified checks
-    if eng_proofs:
-        chk_rows = []
-        for pr in eng_proofs:
-            res = (pr.get("result") or "info").lower()
-            cls = "ok" if res == "pass" else ("bad" if res == "fail" else "")
-            chk_rows.append(
-                f'<li class="kv-row"><span class="pill {cls}">{esc(res)}</span><span class="pill">{esc(pr.get("level") or "wired")}</span>'
-                f'<span><code>{esc(pr.get("ref", ""))}</code>{" <span class=muted>— " + esc(pr.get("note", "")) + "</span>" if pr.get("note") else ""}</span></li>'
-            )
-        checks_html = f'<ul class="kv-list">{"".join(chk_rows)}</ul>'
-    else:
-        checks_html = '<p class="muted">No test commands logged.</p>'
+    # Quiet typographic Verified vs. Still Open close-out
+    verified_lines = []
+    for pr in eng_proofs:
+        mark = "✓" if (pr.get("result") or "pass").lower() == "pass" else "✗"
+        lvl = pr.get("level") or "wired"
+        note = f" — {esc(pr['note'])}" if pr.get("note") else ""
+        verified_lines.append(f'<li><span class="mk">{mark}</span><span><code>{esc(pr.get("ref", ""))}</code>{note} <em class="lvl">({esc(lvl)})</em></span></li>')
+    for t in done_tasks:
+        if not eng_proofs:
+            verified_lines.append(f'<li><span class="mk">✓</span><span>{esc(t.get("title") or "")}</span></li>')
+    verified_html = f'<ul class="clean">{"".join(verified_lines)}</ul>' if verified_lines else '<p class="muted">No automated checks logged.</p>'
 
-    # Honest Gaps & Open Loops
-    gap_rows = []
+    open_lines = []
     for g in gaps:
-        is_h = g.get("kind") == "human-only"
-        gap_rows.append(
-            f'<li class="kv-row"><span class="pill {"warn" if is_h else ""}">{"needs your eye" if is_h else "not tested"}</span><span>{esc(g["text"])}</span></li>'
-        )
+        tag = "Needs your eye" if g.get("kind") == "human-only" else "Not tested yet"
+        open_lines.append(f'<li><span class="dot-warn"></span><span><strong>{tag}:</strong> {esc(g.get("text") or "")}</span></li>')
     for lp in open_loops:
-        gap_rows.append(f'<li class="kv-row"><span class="pill bad">open loop</span><span>{esc(lp["text"])}</span></li>')
+        open_lines.append(f'<li><span class="dot-open"></span><span><strong>Open loop:</strong> {esc(lp.get("text") or "")}</span></li>')
     for w in active_waits:
         when = f" ({w['check_at']})" if w.get("check_at") else ""
-        gap_rows.append(f'<li class="kv-row"><span class="pill warn">waiting</span><span>{esc(w["what"])}{esc(when)}</span></li>')
-    gaps_html = f'<ul class="kv-list">{"".join(gap_rows)}</ul>' if gap_rows else '<p class="muted">No gaps or open loops.</p>'
-
-    # Inspirations
-    insp_html = (
-        '<ul class="kv-list">' + "".join(
-            f'<li class="kv-row"><span class="pill">{esc(i.get("kind", "ref"))}</span><span><code>{esc(i.get("source", ""))}</code> <span class="muted">— {esc(i.get("takeaway", ""))}</span></span></li>'
-            for i in inspirations
-        ) + '</ul>'
-        if inspirations else '<p class="muted">None logged.</p>'
-    )
+        open_lines.append(f'<li><span class="dot-warn"></span><span><strong>Waiting:</strong> {esc(w.get("what") or "")}{esc(when)}</span></li>')
+    for t in rem_tasks:
+        open_lines.append(f'<li><span class="dot-open"></span><span><strong>Remaining:</strong> {esc(t.get("title") or "")}</span></li>')
+    for d in deferred:
+        open_lines.append(f'<li><span class="dot-muted"></span><span><strong>Untouched (out of scope):</strong> {esc(d.get("text") or "")}</span></li>')
+    open_html = f'<ul class="clean">{"".join(open_lines)}</ul>' if open_lines else '<p class="muted">Nothing open — ready to ship.</p>'
 
     commits = git.get("recent_commits") or []
     diff_stat = git.get("diff_stat") or "No uncommitted diff."
-    commits_html = "".join(f'<div><code>{esc(c)}</code></div>' for c in commits) if commits else '<span class="muted">No commits in window.</span>'
-
-    telem = bundle.get("telemetry") or {}
-    telem_line = f"{telem.get('total_sessions', 1)} session(s) · {telem.get('visual_verified_sessions', 0)} visually verified · {telem.get('approvals', 0)} approved · {telem.get('rejections', 0)} rejections learned"
-    history_html = (
-        '<div class="hist-list">' + "".join(
-            f'<div class="hist-row"><div><strong>{esc(h.get("goal") or "Previous session")}</strong>'
-            f'<div class="muted">{h["tasks_done"]}/{h["tasks_total"]} tasks · {h["steps_count"]} steps · {h["proofs_count"]} checks</div></div>'
-            f'<span class="pill">{esc(h.get("started_at") or "")}</span></div>'
-            for h in history
-        ) + '</div>'
-        if history else '<p class="muted">No prior sessions recorded yet.</p>'
+    insp_lines = "".join(
+        f'<li><code>{esc(i.get("source", ""))}</code> — {esc(i.get("takeaway", ""))}</li>'
+        for i in inspirations
+    )
+    under_work = (
+        f'<details class="under"><summary>Diff, commits &amp; references ({len(commits)} commit(s))</summary>'
+        f'<pre>{esc(diff_stat)}</pre>'
+        f'{("<pre>" + esc(chr(10).join(commits)) + "</pre>") if commits else ""}'
+        f'{("<ul class=clean style=margin-top:10px>" + insp_lines + "</ul>") if insp_lines else ""}'
+        f'</details>'
     )
 
-    summary_text = summary or (f"Current focus: {goal}" if goal else "Session snapshot.")
-    decision_text = decision or ("Review Honest Gaps and approve next step." if (gaps or open_loops or flags.get("has_unpushed_commits")) else "Ready to ship.")
+    telem = bundle.get("telemetry") or {}
+    telem_line = f"{telem.get('total_sessions', 1)} session(s) · {telem.get('visual_verified_sessions', 0)} visually verified · {telem.get('approvals', 0)} approved · {telem.get('rejections', 0)} rejections remembered"
+    hist_rows = "".join(
+        f'<div class="h-row"><div><strong>{esc(h.get("goal") or "Previous run")}</strong>'
+        f'<div class="muted">{h.get("tasks_done", 0)}/{h.get("tasks_total", 0)} tasks · {h.get("proofs_count", 0)} checks</div></div>'
+        f'<span class="muted">{esc(h.get("started_at") or "")}</span></div>'
+        for h in history
+    )
+    history_html = (
+        f'<p class="muted" style="margin-bottom:16px">Current always wins. Older runs live here ({esc(telem_line)}).</p>{hist_rows}'
+        if hist_rows else f'<p class="muted">{esc(telem_line)}. No older runs yet.</p>'
+    )
+
+    summary_text = summary or (f"Current state of: {goal}" if goal else "Current standup walkthrough.")
+    decision_text = decision or ("Approve to ship, or leave a note on what needs fixing." if (gaps or open_loops or flags.get("has_unpushed_commits")) else "Ready when you are.")
     ledger_script = str((SCRIPT_DIR / "ledger.py").resolve())
     ledger_script_js = json.dumps(ledger_script).replace("</", "<\\/")
 
@@ -322,204 +267,143 @@ def render_html(bundle: Dict[str, Any], root: Path, state: str, summary: str, de
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Standup — {esc(goal)}</title>
+<title>{esc(goal)}</title>
 <style>
   :root {{
-    --bg: #FFFFFF; --rail: #F7F7F8; --surface: #FFFFFF; --stage: #1A1D24;
-    --border: #E6E7EB; --border-2: #D4D6DC;
-    --ink: #0F1115; --ink-2: #3F4450; --muted: #6E7485;
-    --ok-bg: #ECFDF5; --ok-fg: #047857; --ok-bd: #A7F3D0;
-    --warn-bg: #FFFBEB; --warn-fg: #B45309; --warn-bd: #FDE68A;
-    --bad-bg: #FEF2F2; --bad-fg: #B91C1C; --bad-bd: #FECACA;
-    --pill-bg: #F1F2F5; --code-bg: #F3F4F6;
+    --bg: #FAF9F6; --paper: #FFFFFF; --matte: #F1EFEA; --border: #E6E3DC; --border-2: #D4CFC5;
+    --ink: #171614; --ink-2: #4A4843; --muted: #7C7870;
     --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }}
   [data-theme="dark"] {{
-    --bg: #0D0F13; --rail: #12151C; --surface: #151922; --stage: #080A0E;
-    --border: #232836; --border-2: #32394B;
-    --ink: #F3F4F6; --ink-2: #C7CDD8; --muted: #868E9E;
-    --ok-bg: #064E3B44; --ok-fg: #34D399; --ok-bd: #05966966;
-    --warn-bg: #78350F44; --warn-fg: #FBBF24; --warn-bd: #D9770666;
-    --bad-bg: #7F1D1D44; --bad-fg: #F87171; --bad-bd: #DC262666;
-    --pill-bg: #1D2230; --code-bg: #1A1F2B;
+    --bg: #111110; --paper: #191917; --matte: #222220; --border: #2C2B28; --border-2: #3D3B36;
+    --ink: #F2F0EC; --ink-2: #C2BFB8; --muted: #8C887F;
   }}
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased; }}
-  .shell {{ display: grid; grid-template-columns: 288px minmax(0, 1fr); min-height: 100vh; }}
-  @media (max-width: 860px) {{ .shell {{ grid-template-columns: 1fr; }} .rail {{ border-right: none; border-bottom: 1px solid var(--border); }} }}
-  .rail {{ background: var(--rail); border-right: 1px solid var(--border); padding: 18px 16px; display: flex; flex-direction: column; gap: 18px; min-width: 0; overflow: hidden; }}
-  .brand {{ display: flex; align-items: center; justify-content: space-between; }}
-  .brand-name {{ font-size: 13px; font-weight: 650; letter-spacing: -0.01em; display: inline-flex; align-items: center; gap: 7px; }}
-  .brand-dot {{ width: 8px; height: 8px; border-radius: 3px; background: var(--ink); }}
-  .theme-btn {{ background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-size: 11.5px; font-weight: 500; padding: 3px 8px; border-radius: 6px; cursor: pointer; }}
-  .sec-lbl {{ font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; }}
-  .git-box {{ padding: 9px 11px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; min-width: 0; overflow: hidden; }}
-  .git-line {{ display: flex; align-items: center; gap: 5px; font-size: 12px; min-width: 0; }}
-  .git-line code:first-child {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }}
-  .sep {{ color: var(--muted); flex-shrink: 0; }}
-  .git-sub {{ font-size: 11.5px; color: var(--muted); margin-top: 4px; }}
-  .crew {{ display: grid; gap: 7px; min-width: 0; }}
-  .crew-row {{ display: flex; gap: 9px; align-items: flex-start; padding: 7px 9px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); min-width: 0; overflow: hidden; width: 100%; }}
-  .av {{ width: 24px; height: 24px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; }}
-  .crew-txt {{ min-width: 0; flex: 1; }}
-  .crew-top {{ display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 12.5px; }}
-  .crew-stat {{ font-size: 11px; color: var(--muted); font-weight: 500; white-space: nowrap; }}
-  .crew-sub {{ font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-  .bar {{ height: 4px; background: var(--border); border-radius: 99px; overflow: hidden; margin-bottom: 10px; }}
-  .bar > div {{ height: 100%; width: {pct}%; background: #10B981; }}
-  .t-list {{ list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }}
-  .t-item {{ display: flex; gap: 7px; align-items: flex-start; font-size: 12.5px; color: var(--ink-2); }}
-  .chk {{ width: 15px; height: 15px; border-radius: 4px; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px; background: var(--surface); border: 1px solid var(--border-2); color: var(--muted); }}
-  .chk.ok {{ background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }}
-  .chk.bad {{ background: var(--bad-bg); color: var(--bad-fg); border-color: var(--bad-bd); }}
+  body {{ margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; padding: 36px 24px 72px; }}
+  .page {{ max-width: 860px; margin: 0 auto; }}
+  .nav {{ display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 24px; border-bottom: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }}
+  .nav-left {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .status-dot {{ width: 8px; height: 8px; border-radius: 50%; background: {state_dot}; display: inline-block; }}
+  .state-txt {{ color: var(--ink); font-weight: 600; letter-spacing: 0.02em; font-size: 12px; }}
+  .nav-right {{ display: flex; align-items: center; gap: 14px; }}
+  .tab-link {{ background: none; border: none; padding: 0; font-family: var(--sans); font-size: 12.5px; color: var(--muted); cursor: pointer; font-weight: 500; }}
+  .tab-link.active {{ color: var(--ink); font-weight: 650; text-decoration: underline; text-underline-offset: 5px; }}
+  .panel {{ display: none; }}
+  .panel.active {{ display: block; }}
 
-  .main {{ padding: 20px 28px 40px; display: flex; flex-direction: column; gap: 18px; min-width: 0; }}
-  .top-bar {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }}
-  .tabs {{ display: inline-flex; background: var(--rail); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }}
-  .tab-btn {{ background: transparent; border: none; color: var(--muted); padding: 4px 12px; border-radius: 6px; font-family: var(--sans); font-size: 12.5px; font-weight: 600; cursor: pointer; }}
-  .tab-btn.active {{ background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.06); }}
-  .state-pill {{ display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 650; padding: 4px 10px; border-radius: 999px; background: {pal["bg"]}; color: {pal["fg"]}; border: 1px solid {pal["bd"]}; }}
-  .state-dot {{ width: 6px; height: 6px; border-radius: 50%; background: {pal["dot"]}; }}
+  header.hero {{ padding: 32px 0 28px; }}
+  h1 {{ margin: 0; font-size: 30px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.18; color: var(--ink); }}
+  .lead {{ margin: 12px 0 0; font-size: 16.5px; line-height: 1.55; color: var(--ink-2); max-width: 68ch; }}
 
-  .tab-panel {{ display: none; gap: 18px; }}
-  .tab-panel.active {{ display: grid; }}
-  .hero h1 {{ margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.025em; line-height: 1.25; }}
-  .hero p {{ margin: 5px 0 0; font-size: 14px; color: var(--ink-2); max-width: 78ch; }}
-  .signoff {{ margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border-radius: 9px; background: var(--rail); border: 1px solid var(--border); }}
-  .signoff-lbl {{ font-size: 12.5px; color: var(--ink); flex: 1 1 100%; }}
-  .signoff input {{ flex: 1; min-width: 220px; background: var(--surface); color: var(--ink); border: 1px solid var(--border-2); border-radius: 7px; padding: 6px 10px; font-family: var(--sans); font-size: 12.5px; }}
-  .btn {{ border-radius: 7px; padding: 6px 12px; font-family: var(--sans); font-size: 12.5px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }}
+  .chapter {{ padding: 28px 0; border-top: 1px solid var(--border); }}
+  .chap-head {{ display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }}
+  .chap-num {{ font-family: var(--mono); font-size: 12px; color: var(--muted); }}
+  h2 {{ margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }}
+  .wait-meta {{ font-weight: 450; font-size: 13.5px; color: var(--muted); }}
+  .story {{ margin: 4px 0 0; font-size: 14.5px; color: var(--ink-2); max-width: 72ch; }}
+  .story.strong {{ color: var(--ink); }}
+
+  .compare-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0 16px; }}
+  @media (max-width: 700px) {{ .compare-grid {{ grid-template-columns: 1fr; }} }}
+  .frame {{ margin: 0; background: var(--matte); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }}
+  .frame.single {{ margin: 20px 0 16px; padding: 18px; }}
+  .frame.after {{ border-color: var(--border-2); }}
+  .frame-lbl {{ font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin-bottom: 10px; }}
+  .frame.after .frame-lbl {{ color: var(--ink); }}
+  .frame img {{ width: 100%; border-radius: 8px; display: block; cursor: zoom-in; border: 1px solid var(--border); box-shadow: 0 4px 18px rgba(0,0,0,.06); }}
+
+  .choice {{ margin: 14px 0 0; padding-left: 14px; border-left: 2px solid var(--ink); font-size: 14px; color: var(--ink-2); max-width: 70ch; }}
+  .choice span {{ color: var(--ink); font-weight: 600; }}
+
+  .under {{ margin-top: 14px; }}
+  .under summary {{ cursor: pointer; font-size: 12.5px; font-weight: 550; color: var(--muted); user-select: none; }}
+  pre {{ font-family: var(--mono); font-size: 12px; background: var(--paper); color: var(--ink-2); padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); overflow-x: auto; margin: 8px 0 0; white-space: pre-wrap; }}
+  code {{ font-family: var(--mono); font-size: 12.5px; background: var(--matte); padding: 1px 5px; border-radius: 4px; }}
+
+  .reality {{ display: grid; grid-template-columns: 1fr 1fr; gap: 32px; padding: 28px 0; border-top: 1px solid var(--border); }}
+  @media (max-width: 700px) {{ .reality {{ grid-template-columns: 1fr; gap: 22px; }} }}
+  h3 {{ margin: 0 0 12px; font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }}
+  .clean {{ list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; font-size: 13.5px; color: var(--ink-2); }}
+  .clean li {{ display: flex; align-items: flex-start; gap: 9px; }}
+  .mk {{ color: #15803D; font-weight: 700; flex-shrink: 0; }}
+  .lvl {{ font-style: normal; font-size: 12px; color: var(--muted); }}
+  .dot-warn, .dot-open, .dot-muted {{ width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; margin-top: 7px; }}
+  .dot-warn {{ background: #D97706; }}
+  .dot-open {{ background: #DC2626; }}
+  .dot-muted {{ background: var(--border-2); }}
+
+  .signoff {{ padding: 24px 0 0; border-top: 1px solid var(--border); }}
+  .signoff-q {{ margin: 0 0 12px; font-size: 14.5px; color: var(--ink); }}
+  .signoff-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+  .signoff-row input {{ flex: 1; min-width: 240px; background: var(--paper); color: var(--ink); border: 1px solid var(--border-2); border-radius: 8px; padding: 9px 12px; font-family: var(--sans); font-size: 13.5px; }}
+  .btn {{ border-radius: 8px; padding: 9px 16px; font-family: var(--sans); font-size: 13.5px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }}
   .btn-ok {{ background: var(--ink); color: var(--bg); }}
-  .btn-no {{ background: var(--surface); color: var(--bad-fg); border-color: var(--bad-bd); }}
-
-  .stage-block {{ border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }}
-  .stage-head {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }}
-  .kicker {{ display: block; font-size: 10.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }}
-  .stage-head h3 {{ margin: 1px 0 0; font-size: 14px; font-weight: 600; }}
-  .shot-stage {{ background: var(--stage); padding: 16px 20px; display: flex; justify-content: center; align-items: center; }}
-  .shot-stage.small {{ padding: 12px; margin-top: 8px; border-radius: 8px; }}
-  .shot-img {{ max-width: 100%; max-height: 270px; border-radius: 8px; display: block; cursor: zoom-in; box-shadow: 0 10px 28px rgba(0,0,0,.28); }}
-  .stage-foot {{ padding: 12px 16px; display: grid; gap: 6px; }}
-  .saw {{ margin: 0; font-size: 13px; color: var(--ink-2); }}
-  .why {{ font-size: 12.5px; color: var(--ink-2); padding-left: 10px; border-left: 2px solid var(--ink); }}
-
-  .steps-list {{ display: grid; gap: 10px; }}
-  .step-row {{ padding: 11px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }}
-  .step-top {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }}
-  .step-desc {{ font-size: 12.5px; color: var(--ink-2); margin-top: 3px; }}
-
-  .split {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; padding-top: 4px; }}
-  .panel {{ border-top: 1px solid var(--border); padding-top: 14px; }}
-  .kv-list {{ list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }}
-  .kv-row {{ display: flex; align-items: flex-start; gap: 7px; font-size: 12.5px; color: var(--ink-2); }}
-  .pills {{ display: inline-flex; gap: 5px; align-items: center; }}
-  .pill {{ display: inline-flex; align-items: center; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 5px; background: var(--pill-bg); color: var(--ink-2); border: 1px solid var(--border); white-space: nowrap; }}
-  .pill.ok {{ background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }}
-  .pill.warn {{ background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }}
-  .pill.bad {{ background: var(--bad-bg); color: var(--bad-fg); border-color: var(--bad-bd); }}
-  code {{ font-family: var(--mono); font-size: 11.5px; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }}
-  .trace summary {{ cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }}
-  pre {{ font-family: var(--mono); font-size: 11.5px; background: var(--code-bg); padding: 10px; border-radius: 7px; border: 1px solid var(--border); overflow-x: auto; margin: 6px 0 0; white-space: pre-wrap; }}
-  .unverified-bar {{ padding: 11px 14px; border-radius: 9px; background: var(--warn-bg); border: 1px solid var(--warn-bd); color: var(--warn-fg); font-size: 13px; }}
-  .muted {{ color: var(--muted); font-size: 12.5px; }}
-  .hist-list {{ display: grid; gap: 8px; }}
-  .hist-row {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; }}
-  #zoom {{ display: none; position: fixed; inset: 0; background: rgba(0,0,0,.86); z-index: 99; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }}
-  #zoom img {{ max-width: 95vw; max-height: 92vh; border-radius: 10px; }}
+  .btn-no {{ background: transparent; color: var(--ink); border-color: var(--border-2); }}
+  .unverified {{ padding: 14px 16px; border-radius: 10px; background: var(--matte); border-left: 3px solid #D97706; font-size: 14px; color: var(--ink-2); }}
+  .muted {{ color: var(--muted); font-size: 13.5px; }}
+  .h-row {{ display: flex; justify-content: space-between; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--border); }}
+  #zoom {{ display: none; position: fixed; inset: 0; background: rgba(0,0,0,.85); z-index: 99; align-items: center; justify-content: center; padding: 28px; cursor: zoom-out; }}
+  #zoom img {{ max-width: 94vw; max-height: 92vh; border-radius: 10px; }}
 </style>
 </head>
 <body>
-<div class="shell">
-  <aside class="rail">
-    <div class="brand">
-      <span class="brand-name"><span class="brand-dot"></span>agent-standups</span>
-      <button class="theme-btn" onclick="toggleTheme()">Theme</button>
+<div class="page">
+  <nav class="nav">
+    <div class="nav-left">
+      <span class="status-dot"></span>
+      <span class="state-txt">{esc(state)}</span>
+      <span>·</span>
+      <span>{esc(git_meta)}</span>
     </div>
-
-    <div>
-      <div class="sec-lbl">Repository</div>
-      <div class="git-box">{git_html}</div>
+    <div class="nav-right">
+      <button class="tab-link active" onclick="showTab('current', this)">Current</button>
+      <button class="tab-link" onclick="showTab('history', this)">History ({len(history)})</button>
+      <button class="tab-link" onclick="toggleTheme()">Dark</button>
     </div>
+  </nav>
 
-    <div>
-      <div class="sec-lbl">Agent Crew</div>
-      <div class="crew">{crew_html}</div>
-    </div>
+  <div id="tab-current" class="panel active">
+    <header class="hero">
+      <h1>{esc(goal)}</h1>
+      <p class="lead">{esc(summary_text)}</p>
+    </header>
 
-    <div>
-      <div class="sec-lbl"><span>Tasks</span><span>{len(done_tasks)}/{total_tasks}</span></div>
-      <div class="bar"><div></div></div>
-      {tasks_html}
-    </div>
+    {chapters_html}
 
-    <div>
-      <div class="sec-lbl">Parked Out of Scope</div>
-      {defer_html}
-    </div>
-  </aside>
-
-  <main class="main">
-    <div class="top-bar">
-      <div class="tabs">
-        <button class="tab-btn active" onclick="showTab('current', this)">Current</button>
-        <button class="tab-btn" onclick="showTab('history', this)">History ({len(history)})</button>
+    <section class="reality">
+      <div>
+        <h3>Verified</h3>
+        {verified_html}
+        {under_work}
       </div>
-      <span class="state-pill"><span class="state-dot"></span>{esc(state)}</span>
-    </div>
-
-    <div id="tab-current" class="tab-panel active">
-      <section class="hero">
-        <h1>{esc(goal)}</h1>
-        <p>{esc(summary_text)}</p>
-        <div class="signoff">
-          <div class="signoff-lbl"><strong>Needs your sign-off:</strong> {esc(decision_text)}</div>
-          <input id="fb-note" type="text" placeholder="Leave feedback to teach future sessions (e.g. 'Always test 390px mobile')" />
-          <button class="btn btn-ok" onclick="copyFeedback('approved')">Approve</button>
-          <button class="btn btn-no" onclick="copyFeedback('rejected')">Reject &amp; Teach</button>
-          <div id="fb-cmd-box" style="display:none;flex:1 1 100%;font-size:12px;color:var(--muted)"></div>
-        </div>
-      </section>
-
-      {visual_section}
-
-      <div class="split">
-        <section class="panel">
-          <div class="sec-lbl">Verified Checks</div>
-          {checks_html}
-          <details class="trace" style="margin-top:10px">
-            <summary>Git diff &amp; recent commits ({len(commits)})</summary>
-            <pre>{esc(diff_stat)}</pre>
-            <div style="margin-top:8px">{commits_html}</div>
-          </details>
-        </section>
-        <section class="panel">
-          <div class="sec-lbl">Honest Gaps &amp; Open Loops</div>
-          {gaps_html}
-        </section>
+      <div>
+        <h3>Still open &amp; needs your eye</h3>
+        {open_html}
       </div>
+    </section>
 
-      <section class="panel">
-        <div class="sec-lbl">Patterns &amp; Inspirations Applied</div>
-        {insp_html}
-      </section>
-    </div>
+    <section class="signoff">
+      <p class="signoff-q"><strong>Over to you:</strong> {esc(decision_text)}</p>
+      <div class="signoff-row">
+        <input id="fb-note" type="text" placeholder="Leave a note if something feels off (saved for future sessions)" />
+        <button class="btn btn-ok" onclick="copyFeedback('approved')">Approve</button>
+        <button class="btn btn-no" onclick="copyFeedback('rejected')">Reject &amp; Teach</button>
+      </div>
+      <div id="fb-cmd-box" style="display:none;margin-top:10px;font-size:12.5px;color:var(--muted)"></div>
+    </section>
+  </div>
 
-    <div id="tab-history" class="tab-panel">
-      <section class="panel" style="border-top:none;padding-top:0">
-        <div class="sec-lbl">Past Standups &amp; Telemetry</div>
-        <div class="muted" style="margin-bottom:12px">{esc(telem_line)}</div>
-        {history_html}
-      </section>
-    </div>
-  </main>
+  <div id="tab-history" class="panel" style="padding-top:24px">
+    {history_html}
+  </div>
 </div>
 
-<div id="zoom" onclick="this.style.display='none'"><img id="zoom-img" alt="Zoomed visual proof" /></div>
+<div id="zoom" onclick="this.style.display='none'"><img id="zoom-img" alt="Zoomed visual" /></div>
 <script>
 function showTab(name, btn) {{
-  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-link').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
   btn.classList.add('active');
 }}
@@ -559,11 +443,11 @@ function copyFeedback(verdict) {{
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="Render a clean 2-column multi-agent visual HTML standup.")
+    p = argparse.ArgumentParser(description="Render an editorial visual HTML standup walkthrough.")
     p.add_argument("--root", help="Explicit project root directory.")
     p.add_argument("--db", help="Explicit SQLite DB path.")
-    p.add_argument("--state", choices=["SHIPPED", "READY FOR REVIEW", "IN PROGRESS", "BLOCKED"], help="Override state badge.")
-    p.add_argument("--summary", default="", help="1-2 sentence plain-English summary.")
+    p.add_argument("--state", choices=["SHIPPED", "READY FOR REVIEW", "IN PROGRESS", "BLOCKED"], help="Override state.")
+    p.add_argument("--summary", default="", help="1-2 sentence plain-English story summary.")
     p.add_argument("--decision", default="", help="Exact human sign-off or decision needed.")
     p.add_argument("-o", "--output", help="Output HTML path (default: .agent-standups/standup.html).")
     p.add_argument("--open", action="store_true", help="Open rendered HTML standup in default browser.")
@@ -573,9 +457,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     dbp = default_db_path(args.db) if args.db else None
     if not sys.stdin.isatty():
         raw = sys.stdin.read().strip()
-        bundle = json.loads(raw) if raw else build_bundle(root, dbp)
+        bundle = json.loads(raw) if raw else build_bundle(root, dbp, readonly=True)
     else:
-        bundle = build_bundle(root, dbp)
+        bundle = build_bundle(root, dbp, readonly=True)
 
     state = infer_state(bundle, args.state)
     html_out = render_html(bundle, root, state, args.summary, args.decision)

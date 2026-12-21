@@ -126,13 +126,27 @@ desired = {
     ],
 }
 
-data = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+if target.exists():
+    raw_txt = target.read_text(encoding="utf-8").strip()
+    if not raw_txt:
+        data = {}
+    else:
+        try:
+            data = json.loads(raw_txt)
+        except json.JSONDecodeError as exc:
+            print(f"Error: {target} contains invalid JSON ({exc}). Refusing to overwrite.", file=sys.stderr)
+            sys.exit(1)
+        if not isinstance(data, dict):
+            print(f"Error: {target} root JSON is not an object. Refusing to overwrite.", file=sys.stderr)
+            sys.exit(1)
+else:
+    data = {}
 hooks = data.setdefault("hooks", {})
 
 def is_ours(entry: dict) -> bool:
     for h in entry.get("hooks", []):
         cmd = str(h.get("command", ""))
-        if any(s in cmd for s in OUR_SCRIPTS):
+        if "agent-standups" in cmd and any(s in cmd for s in OUR_SCRIPTS):
             return True
     return False
 
@@ -163,7 +177,20 @@ if target.exists():
     shutil.copy2(target, backup)
     print(f"Backed up existing settings to {backup}")
 
-target.write_text(rendered, encoding="utf-8")
+import os, tempfile
+fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".settings.tmp.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as tf:
+        tf.write(rendered)
+        tf.flush()
+        os.fsync(tf.fileno())
+    os.replace(tmp_name, target)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
 action = "Uninstalled" if uninstall else "Installed"
 print(f"{action} {MARKER} hooks in {target}")
 PY

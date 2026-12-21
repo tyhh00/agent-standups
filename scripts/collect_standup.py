@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """
-Deterministic standup ground-truth collector for agent-standups v2.
-Reads current session + history + telemetry from local SQLite (store.py)
-and combines with live git state into a compact JSON bundle.
+Deterministic standup ground-truth collector for agent-standups v2.4.
+- Uses `git --no-optional-locks` with 4s timeouts so read-only hooks NEVER race `.git/index.lock`
+  during concurrent git add/commit operations.
+- Runs git state collection ONCE (no duplicate subprocess forks).
+- `--compact-note` (PreCompact hook) reads `cwd` from Claude Code stdin JSON, opens SQLite
+  read-only, and always fails open (`exit 0`).
 Zero external dependencies (Python 3 stdlib + git).
 """
 
@@ -19,13 +22,14 @@ from ledger import find_root  # noqa: E402
 from store import StandupStore, default_db_path, utc_now  # noqa: E402
 
 
-def run_git(root: Path, args: List[str]) -> Optional[str]:
+def run_git(root: Path, args: List[str], timeout: float = 4.0) -> Optional[str]:
     try:
         out = subprocess.check_output(
-            ["git", *args],
+            ["git", "--no-optional-locks", *args],
             cwd=str(root),
             stderr=subprocess.DEVNULL,
             text=True,
+            timeout=timeout,
         )
         return out.strip()
     except Exception:
@@ -91,16 +95,14 @@ def collect_git_state(root: Path, since_iso: Optional[str]) -> Dict[str, Any]:
 
 
 def build_bundle(root: Path, db_path: Optional[Path] = None, readonly: bool = False) -> Dict[str, Any]:
-    git = collect_git_state(root, None)
-    branch = git.get("branch", "") if git.get("is_git_repo") else ""
+    branch = run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) or ""
     store = StandupStore(db_path or default_db_path(), readonly=readonly)
     try:
         state = store.materialize_state(str(root), branch=branch)
     finally:
         store.close()
 
-    if state.get("session_started_at"):
-        git = collect_git_state(root, state.get("session_started_at"))
+    git = collect_git_state(root, state.get("session_started_at"))
     tasks = state["tasks"]
     pending_tasks = [t for t in tasks if t["status"] != "done"]
     done_tasks = [t for t in tasks if t["status"] == "done"]
@@ -158,25 +160,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--compact-note", action="store_true", help="Emit a brief plain-text checkpoint for PreCompact hooks.")
     args = parser.parse_args(argv)
 
-    root = find_root(args.root)
-    bundle = build_bundle(root, default_db_path(args.db) if args.db else None)
-
     if args.compact_note:
-        l = bundle["ledger"]
-        f = bundle["flags"]
-        g = bundle["git"]
-        if f["ledger_missing"]:
-            print("[agent-standups PreCompact] No active session in SQLite. If mid-task, log state via ledger.py.")
-            return 0
-        print(
-            f"[agent-standups PreCompact Checkpoint] Session #{l['session_id']} Goal: {l['goal']} | "
-            f"Tasks: {len(l['tasks_done'])} done / {len(l['tasks_remaining'])} remaining | "
-            f"Open loops: {len(l['open_loops'])} | Active waits: {len(l['active_waits'])} | "
-            f"Branch: {g.get('branch', 'n/a')} (unpushed={g.get('unpushed_commits', 0)}, dirty={f['has_uncommitted_changes']}). "
-            f"Resume from SQLite via ledger.py status after compaction."
-        )
+        try:
+            cwd_hint = args.root
+            if not cwd_hint and not sys.stdin.isatty():
+                raw = sys.stdin.read().strip()
+                if raw:
+                    try:
+                        cwd_hint = json.loads(raw).get("cwd")
+                    except Exception:
+                        cwd_hint = None
+            root = find_root(cwd_hint)
+            bundle = build_bundle(root, default_db_path(args.db) if args.db else None, readonly=True)
+            l = bundle["ledger"]
+            f = bundle["flags"]
+            g = bundle["git"]
+            if f["ledger_missing"]:
+                return 0
+            print(
+                f"[agent-standups PreCompact] Session #{l['session_id']} ({l['goal']}) | "
+                f"Tasks {len(l['tasks_done'])}/{len(l['tasks_done']) + len(l['tasks_remaining'])} | "
+                f"Open loops: {len(l['open_loops'])} | Waits: {len(l['active_waits'])} | "
+                f"Branch: {g.get('branch', 'n/a')} (unpushed={g.get('unpushed_commits', 0)}, dirty={f['has_uncommitted_changes']})."
+            )
+        except Exception:
+            pass
         return 0
 
+    root = find_root(args.root)
+    bundle = build_bundle(root, default_db_path(args.db) if args.db else None, readonly=True)
     print(json.dumps(bundle, indent=2, ensure_ascii=False))
     return 0
 

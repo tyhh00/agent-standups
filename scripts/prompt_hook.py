@@ -36,8 +36,8 @@ TRIVIAL_RX = re.compile(
 def current_branch(root: Path) -> str:
     try:
         return subprocess.check_output(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(root), stderr=subprocess.DEVNULL, text=True,
+            ["git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(root), stderr=subprocess.DEVNULL, text=True, timeout=3,
         ).strip()
     except Exception:
         return ""
